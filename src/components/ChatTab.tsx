@@ -2985,6 +2985,10 @@ export const ChatTab: React.FC = () => {
   const prevLastMsgIdRef = useRef<string | null>(
     chatMessages[chatMessages.length - 1]?.id ?? null
   );
+  const prevLastMsgTextLenRef = useRef<number>(
+    chatMessages[chatMessages.length - 1]?.text.length ?? 0
+  );
+  const prevIsChatLoadingRef = useRef<boolean>(isChatLoading);
   const prevSpeakingMsgIdRef = useRef<string | null>(null);
   const recognitionRef = useRef<any>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -3221,9 +3225,9 @@ export const ChatTab: React.FC = () => {
     }
   }, []);
 
-  // Smooth, non-canceling auto-scroll helper that anchors to the latest message and follows streaming/speech ticks when pinned
+  // Smooth, reliable auto-scroll helper that moves the chat container to the exact bottom
   const scrollToActiveStreamOrBottom = useCallback(
-    (mode: "follow" | "smooth" = "follow", forcePin: boolean = false) => {
+    (mode: "instant" | "follow" | "smooth" = "follow", forcePin: boolean = false) => {
       if (forcePin) {
         isAutoScrollPinnedRef.current = true;
         setIsAutoScrollPinned(true);
@@ -3252,7 +3256,7 @@ export const ChatTab: React.FC = () => {
         const isSpeakingOlderMessage =
           Boolean(speakingMsgId) && lastMsg && speakingMsgId !== lastMsg.id;
 
-        if (isSpeakingOlderMessage && activeMessageRef.current) {
+        if (isSpeakingOlderMessage && activeMessageRef.current && !forcePin) {
           const msgEl = activeMessageRef.current;
           const msgBottom = msgEl.offsetTop + msgEl.offsetHeight;
           const visibleTop = container.scrollTop;
@@ -3277,9 +3281,8 @@ export const ChatTab: React.FC = () => {
             if (mode === "smooth") {
               container.scrollTo({ top: targetTop, behavior: "smooth" });
             } else {
-              // During 20Hz speech-synchronized text reveal & streaming chunks, smoothly advance scrollTop without resetting browser smooth-scroll velocity
-              const step = delta > 140 ? delta * 0.55 : delta;
-              container.scrollTop = container.scrollTop + step;
+              // Anchor directly to the exact bottom so incoming responses and ResizeObserver updates never stop short
+              container.scrollTop = targetTop;
             }
           }
           lastScrollTopRef.current = container.scrollTop;
@@ -3290,39 +3293,48 @@ export const ChatTab: React.FC = () => {
           if (scrollContainerRef.current) {
             lastScrollTopRef.current = scrollContainerRef.current.scrollTop;
           }
-        }, mode === "smooth" ? 360 : 80);
+        }, mode === "smooth" ? 450 : 100);
       });
     },
     [chatMessages, speakingMsgId]
   );
 
-  // Smoothly anchor when a new message arrives (unless the user manually scrolled up to review history)
+  // Immediately position the chat container at the latest message when opening ChatTab
+  useEffect(() => {
+    scrollToActiveStreamOrBottom("instant", true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Automatically scroll to the bottom whenever a new message arrives, streams, or loading begins
   useEffect(() => {
     const lastMsg = chatMessages[chatMessages.length - 1];
     const lastMsgId = lastMsg?.id ?? null;
+    const lastMsgTextLen = lastMsg?.text.length ?? 0;
     const msgCountIncreased = chatMessages.length > prevMsgCountRef.current;
     const newLastMsgArrived =
       msgCountIncreased || (lastMsgId !== null && lastMsgId !== prevLastMsgIdRef.current);
+    const lastMsgTextGrew =
+      lastMsgId !== null &&
+      lastMsgId === prevLastMsgIdRef.current &&
+      lastMsgTextLen > prevLastMsgTextLenRef.current;
+    const loadingJustStarted = isChatLoading && !prevIsChatLoadingRef.current;
     const speakingChanged = speakingMsgId !== prevSpeakingMsgIdRef.current;
 
     prevMsgCountRef.current = chatMessages.length;
     prevLastMsgIdRef.current = lastMsgId;
+    prevLastMsgTextLenRef.current = lastMsgTextLen;
+    prevIsChatLoadingRef.current = isChatLoading;
     prevSpeakingMsgIdRef.current = speakingMsgId;
 
     if (newLastMsgArrived) {
-      const isUserSentMessage =
-        lastMsg?.role === "user" && !lastMsg?.isSystemBroadcast;
-      const isConversationReset = chatMessages.length <= 1;
+      // Whenever any new message is sent or received, re-pin and smoothly scroll to the bottom so the latest response is always visible
+      scrollToActiveStreamOrBottom("smooth", true);
+      return;
+    }
 
-      if (isUserSentMessage || isConversationReset) {
-        // User just sent a message or reset the chat: always re-pin and smoothly anchor to bottom
-        scrollToActiveStreamOrBottom("smooth", true);
-      } else if (isAutoScrollPinnedRef.current) {
-        // User is anchored at the bottom: smoothly scroll to the newly arrived message
+    if (loadingJustStarted) {
+      if (isAutoScrollPinnedRef.current) {
         scrollToActiveStreamOrBottom("smooth", false);
-      } else {
-        // User manually scrolled up to review previous messages: respect their override and surface unread indicator
-        setUnreadBelowCount((prev) => prev + 1);
       }
       return;
     }
@@ -3335,8 +3347,10 @@ export const ChatTab: React.FC = () => {
       return;
     }
 
-    // High-frequency streaming chunks or speech-paced character reveal (only scrolls if isAutoScrollPinnedRef.current is true)
-    scrollToActiveStreamOrBottom("follow", false);
+    if (lastMsgTextGrew || isAutoScrollPinnedRef.current) {
+      // Follow streaming chunks or speech-paced character reveal to the exact bottom while pinned
+      scrollToActiveStreamOrBottom("follow", false);
+    }
   }, [chatMessages, isChatLoading, revealedCharsById, speakingMsgId, scrollToActiveStreamOrBottom]);
 
   // Observe content height growth (e.g., long document generation, animated envelope mount, or wrapping lines) while pinned

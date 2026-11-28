@@ -1,4 +1,5 @@
 import "dotenv/config";
+import http from "node:http";
 import express from "express";
 import cors from "cors";
 import path from "path";
@@ -286,6 +287,7 @@ function runServerFallbackSentimentAnalysis(
 
 async function startServer() {
   const app = express();
+  const httpServer = http.createServer(app);
   app.use(cors());
   app.use(express.json({ limit: "15mb" }));
 
@@ -1160,7 +1162,12 @@ Instructions:
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
+      server: {
+        middlewareMode: true,
+        hmr: {
+          server: httpServer,
+        },
+      },
       appType: "spa",
     });
     app.use(vite.middlewares);
@@ -1172,7 +1179,7 @@ Instructions:
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`Ask Elon server running on http://0.0.0.0:${PORT}`);
   });
 }
