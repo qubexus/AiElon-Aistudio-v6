@@ -37,9 +37,58 @@ import {
   classifySentLetter,
 } from "../data/legalTemplates";
 import * as storage from "../services/storageService";
-import { askElonAI, askElonAIStream } from "../services/geminiService";
+import { askElonAIStream } from "../services/geminiService";
 import { getTranslation } from "../i18n/translations";
 import { analyzeAiResponseSentiment } from "../components/AskElonShieldLogo";
+import { useAuth } from "./AuthContext";
+import {
+  isBootstrappedAdminEmail,
+  loadUserWorkspaceFromFirestore,
+  upsertUserWorkspaceProfile,
+  upsertUserCase,
+  upsertUserDocument,
+  deleteUserDocumentFromFirestore,
+  upsertUserNote,
+  deleteUserNoteFromFirestore,
+  upsertUserSentLetter,
+  deleteUserSentLetterFromFirestore,
+  upsertUserChatMessage,
+  deleteUserChatMessageFromFirestore,
+  clearUserChatMessagesInFirestore,
+  upsertUserChatSession,
+  deleteUserChatSessionFromFirestore,
+} from "../firebase";
+
+function safeSync(promise: Promise<unknown>): void {
+  promise.catch((err) => {
+    console.warn("Background Firestore sync skipped:", err instanceof Error ? err.message : err);
+  });
+}
+
+function buildGreetingMessage(loc: Locale, uid?: string | null): ChatMessage {
+  return {
+    id: "msg_init",
+    userId: uid || undefined,
+    role: "assistant",
+    text: getTranslation("elonGreeting", loc),
+    timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    createdAtMs: 0,
+    status: "sent",
+  };
+}
+
+function defaultOfflineSettings(): OfflineSettingsConfig {
+  return {
+    backgroundSyncEnabled: true,
+    autoCacheTemplatesAndLetters: true,
+    syncOnMeteredConnection: true,
+    lastSyncedAt: new Date().toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    }),
+  };
+}
 
 export type TabType = "chat" | "cases" | "templates" | "forum" | "profile";
 export type ProfileSubTab = "details" | "docs" | "notes" | "settings";
@@ -62,6 +111,7 @@ interface AppContextType {
   locale: Locale;
   setLocale: (locale: Locale) => void;
   t: (key: string) => string;
+  isWorkspaceLoading: boolean;
   user: UserProfile;
   updateUser: (updates: Partial<UserProfile>) => void;
 
@@ -232,6 +282,13 @@ interface AppContextType {
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export function AppProvider({ children }: { children: ReactNode }) {
+  const { firebaseUser, accountDoc, authReady } = useAuth();
+  const currentUid = firebaseUser?.uid || null;
+  const currentUidRef = useRef<string | null>(currentUid);
+  currentUidRef.current = currentUid;
+  const [loadedForUid, setLoadedForUid] = useState<string | null>(null);
+  const isWorkspaceLoading = !authReady || (Boolean(currentUid) && loadedForUid !== currentUid);
+
   const [activeTab, setActiveTabState] = useState<TabType>("chat");
   const [lastNonChatTab, setLastNonChatTab] = useState<TabType>("cases");
   const setActiveTab = useCallback((tab: TabType) => {
@@ -252,51 +309,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [aiResponseSentiment, setAiResponseSentiment] = useState<"happy" | "concerned" | null>(null);
   const transientRobotTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [locale, setLocaleState] = useState<Locale>(storage.loadLocale);
-  const [user, setUserState] = useState<UserProfile>(storage.loadUserProfile);
-  const [cases, setCasesState] = useState<WorkplaceCase[]>(storage.loadCases);
+
+  // Clean empty initial workspace state — NEVER loads demo or previous user's data before UID is known
+  const [user, setUserState] = useState<UserProfile>(() => storage.createEmptyUserProfile(""));
+  const [cases, setCasesState] = useState<WorkplaceCase[]>([]);
   const [activeCaseId, setActiveCaseId] = useState<string | null>(null);
   const [templates] = useState<LegalTemplate[]>(defaultTemplates);
   const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
-  const [sentLetters, setSentLettersState] = useState<SentLetter[]>(storage.loadSentLetters);
-  const [forumPosts, setForumPostsState] = useState<ForumPost[]>(storage.loadForumPosts);
-  const [documents, setDocumentsState] = useState<UserDocument[]>(storage.loadDocuments);
-  const [notes, setNotesState] = useState<WorkplaceNote[]>(storage.loadNotes);
-  const [recentUnsavedChats, setRecentUnsavedChatsState] = useState<RecentUnsavedChat[]>(() => {
-    const loadedUnsaved = storage.loadRecentUnsavedChats();
-    const priorChat = storage.loadChatHistory();
-    const hasPriorUserMessages = priorChat.some(
-      (m) => m.role === "user" && m.text.trim().length > 0
-    );
-    if (hasPriorUserMessages) {
-      const archived = storage.upsertRecentUnsavedChat(
-        loadedUnsaved,
-        `unsaved_prev_${Date.now()}`,
-        priorChat
-      );
-      storage.saveChatHistory([]);
-      return archived;
-    }
-    return loadedUnsaved;
-  });
-  const [chatMessages, setChatMessagesState] = useState<ChatMessage[]>(() => {
-    const freshGreeting: ChatMessage[] = [
-      {
-        id: "msg_init",
-        role: "assistant",
-        text: getTranslation("elonGreeting", locale),
-        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        status: "sent"
-      }
-    ];
-    storage.saveChatHistory([]);
-    return freshGreeting;
-  });
+  const [sentLetters, setSentLettersState] = useState<SentLetter[]>([]);
+  const [forumPosts, setForumPostsState] = useState<ForumPost[]>(() => storage.loadForumPosts(null));
+  const [documents, setDocumentsState] = useState<UserDocument[]>([]);
+  const [notes, setNotesState] = useState<WorkplaceNote[]>([]);
+  const [recentUnsavedChats, setRecentUnsavedChatsState] = useState<RecentUnsavedChat[]>([]);
+  const [chatMessages, setChatMessagesState] = useState<ChatMessage[]>(() => [
+    buildGreetingMessage(storage.loadLocale(), null),
+  ]);
   const [activeUnsavedChatId, setActiveUnsavedChatId] = useState<string>(
     () => `unsaved_${Date.now()}`
   );
   const isCurrentChatSavedAsCaseRef = useRef<boolean>(false);
   const [isChatLoading, setIsChatLoading] = useState(false);
-  const [broadcastMessages, setBroadcastMessagesState] = useState<BroadcastMessage[]>(storage.loadBroadcastMessages);
+  const [broadcastMessages, setBroadcastMessagesState] = useState<BroadcastMessage[]>([]);
 
   // Connectivity & Draft Persistence State
   const [networkStatus, setNetworkStatus] = useState<NetworkStatus>(() =>
@@ -307,61 +340,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
     new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
   );
   const [isLetterDrafting, setIsLetterDrafting] = useState<boolean>(false);
-  const [chatDraft, setChatDraftState] = useState<string>(storage.loadChatDraft);
-  const [savedLetterDraft, setSavedLetterDraftState] = useState<SavedLetterDraft | null>(storage.loadLetterDraft);
+  const [chatDraft, setChatDraftState] = useState<string>("");
+  const [savedLetterDraft, setSavedLetterDraftState] = useState<SavedLetterDraft | null>(null);
 
-  // Offline Settings & Pending Actions Queue State
-  const [offlineSettings, setOfflineSettingsState] = useState<OfflineSettingsConfig>(() => {
-    try {
-      const raw = localStorage.getItem("ask_elon_offline_settings");
-      if (raw) return JSON.parse(raw);
-    } catch {}
-    return {
-      backgroundSyncEnabled: true,
-      autoCacheTemplatesAndLetters: true,
-      syncOnMeteredConnection: true,
-      lastSyncedAt: new Date().toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      }),
-    };
-  });
-
-  const [pendingSyncActions, setPendingSyncActionsState] = useState<PendingSyncAction[]>(() => {
-    try {
-      const raw = localStorage.getItem("ask_elon_pending_sync_actions");
-      if (raw) return JSON.parse(raw);
-    } catch {}
-    return [
-      {
-        id: "sync_init_1",
-        type: "letter_save",
-        title: "Kopia zapasowa pisma: Unpaid Holiday Pay (Reg. 14 WTR 1998)",
-        subtitle: "Pisma Elona · Chmura dokumentów (4,1 GB / 5 GB)",
-        createdAt: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        status: "queued",
-      },
-      {
-        id: "sync_init_2",
-        type: "note_save",
-        title: "Synchronizacja dowodu: Notatka ze spotkania z HR",
-        subtitle: "Notatnik i dowody · Szyfrowana kopia offline",
-        createdAt: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        status: "queued",
-      },
-    ];
-  });
+  // Offline Settings & Pending Actions Queue State (clean empty defaults, scoped by UID on write)
+  const [offlineSettings, setOfflineSettingsState] = useState<OfflineSettingsConfig>(defaultOfflineSettings);
+  const [pendingSyncActions, setPendingSyncActionsState] = useState<PendingSyncAction[]>([]);
 
   const savePendingSyncActions = useCallback((items: PendingSyncAction[]) => {
     setPendingSyncActionsState(items);
+    const uid = currentUidRef.current;
+    if (!uid) return;
     try {
-      localStorage.setItem("ask_elon_pending_sync_actions", JSON.stringify(items));
+      const key = storage.getScopedStorageKey("ask_elon_pending_sync_actions", uid);
+      if (items.length === 0) {
+        localStorage.removeItem(key);
+      } else {
+        localStorage.setItem(key, JSON.stringify(items));
+      }
     } catch {}
   }, []);
 
   const appendPendingSyncAction = useCallback(
     (action: Omit<PendingSyncAction, "id" | "createdAt" | "status">) => {
+      const uid = currentUidRef.current;
       setPendingSyncActionsState((prev) => {
         const created: PendingSyncAction = {
           ...action,
@@ -370,9 +372,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
           status: "queued",
         };
         const next = [created, ...prev];
-        try {
-          localStorage.setItem("ask_elon_pending_sync_actions", JSON.stringify(next));
-        } catch {}
+        if (uid) {
+          try {
+            localStorage.setItem(
+              storage.getScopedStorageKey("ask_elon_pending_sync_actions", uid),
+              JSON.stringify(next)
+            );
+          } catch {}
+        }
         return next;
       });
     },
@@ -393,35 +400,311 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [isQuickSearchModalOpen, setIsQuickSearchModalOpen] = useState(false);
   const [isTermsPrivacyModalOpen, setIsTermsPrivacyModalOpen] = useState(false);
   const [isRegisterModalOpen, setIsRegisterModalOpen] = useState(false);
-  const [voiceConfig, setVoiceConfigState] = useState<ElonVoiceConfig>(() => storage.loadVoiceConfig());
+  const [voiceConfig, setVoiceConfigState] = useState<ElonVoiceConfig>(() => storage.defaultVoiceConfig);
 
   const updateVoiceConfig = useCallback((updates: Partial<ElonVoiceConfig>) => {
+    const uid = currentUidRef.current;
     setVoiceConfigState((prev) => {
       const next = { ...prev, ...updates };
-      storage.saveVoiceConfig(next);
+      if (uid) {
+        storage.saveVoiceConfig(next, uid);
+      }
       return next;
     });
   }, []);
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // Admin Hub & Marketing State
-  const [adminUsers, setAdminUsersState] = useState<AdminManagedUser[]>(storage.loadAdminUsers);
-  const [promoCodes, setPromoCodesState] = useState<PromoCodeItem[]>(storage.loadPromoCodes);
-  const [marketingPopupConfig, setMarketingPopupConfigState] = useState<MarketingPopupConfig>(
-    storage.loadMarketingPopupConfig
+  // Admin Hub & Marketing State (empty for regular users; loaded only for admin role)
+  const [adminUsers, setAdminUsersState] = useState<AdminManagedUser[]>([]);
+  const [promoCodes, setPromoCodesState] = useState<PromoCodeItem[]>(() => storage.loadPromoCodes(null));
+  const [marketingPopupConfig, setMarketingPopupConfigState] = useState<MarketingPopupConfig>(() =>
+    storage.loadMarketingPopupConfig(null)
   );
-  const [isMarketingPopupVisible, setIsMarketingPopupVisible] = useState<boolean>(() => {
-    const cfg = storage.loadMarketingPopupConfig();
-    return Boolean(cfg.isActive);
-  });
-  const [adminChatDeliveryLogs, setAdminChatDeliveryLogsState] = useState<AdminChatDeliveryLog[]>(
-    storage.loadAdminChatDeliveryLogs
-  );
+  const [isMarketingPopupVisible, setIsMarketingPopupVisible] = useState<boolean>(false);
+  const [adminChatDeliveryLogs, setAdminChatDeliveryLogsState] = useState<AdminChatDeliveryLog[]>([]);
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isFlushingQueueRef = useRef<boolean>(false);
   const prevNetworkStatusRef = useRef<NetworkStatus>(networkStatus);
+
+  // Resets all in-memory React state to a clean empty workspace (greeting-only chat, zero records)
+  const resetInMemoryWorkspaceState = useCallback(
+    (targetUid: string | null, activeLocale: Locale) => {
+      setUserState(storage.createEmptyUserProfile(targetUid || ""));
+      setCasesState([]);
+      setActiveCaseId(null);
+      setActiveTemplateId(null);
+      setDocumentsState([]);
+      setNotesState([]);
+      setSentLettersState([]);
+      setBroadcastMessagesState([]);
+      setRecentUnsavedChatsState([]);
+      setPendingSyncActionsState([]);
+      setOfflineSettingsState(defaultOfflineSettings());
+      setChatDraftState("");
+      setSavedLetterDraftState(null);
+      setAiResponseSentiment(null);
+      setIsChatLoading(false);
+      setIsLetterDrafting(false);
+      isCurrentChatSavedAsCaseRef.current = false;
+      setActiveUnsavedChatId(`unsaved_${Date.now()}`);
+      setChatMessagesState([buildGreetingMessage(activeLocale, targetUid)]);
+      setForumPostsState(storage.loadForumPosts(null));
+      setVoiceConfigState(storage.defaultVoiceConfig);
+      setAdminUsersState([]);
+      setAdminChatDeliveryLogsState([]);
+      setIsMarketingPopupVisible(false);
+      setActiveTabState("chat");
+      setIsNewCaseModalOpen(false);
+      setIsNewPostModalOpen(false);
+      setIsEmployerLookupModalOpen(false);
+      setIsPaywallModalOpen(false);
+      setIsAdminModalOpen(false);
+      setIsMenuDrawerOpen(false);
+      setIsMessagesModalOpen(false);
+      setIsSentLettersModalOpen(false);
+      setIsVoicePreferencesModalOpen(false);
+      setIsLegalDictionaryModalOpen(false);
+      setIsQuickSearchModalOpen(false);
+      setIsRegisterModalOpen(false);
+    },
+    []
+  );
+
+  // Authoritative per-UID workspace loader: NEVER queries before authReady & uid are known
+  useEffect(() => {
+    if (!authReady) return;
+
+    if (!currentUid) {
+      resetInMemoryWorkspaceState(null, storage.loadLocale());
+      setLoadedForUid(null);
+      return;
+    }
+
+    let cancelled = false;
+    const activeLocale = storage.loadLocale();
+
+    // Immediately clear previous user's in-memory state before async load so nothing ever flashes
+    resetInMemoryWorkspaceState(currentUid, activeLocale);
+
+    // Enforce UID consistency in localStorage
+    if (storage.getCurrentStoredUid() !== currentUid) {
+      storage.resetLocalSession(currentUid);
+    }
+
+    const hydrateWorkspaceForUid = async () => {
+      const fbUser = firebaseUser;
+      const baseUser = storage.createEmptyUserProfile(currentUid, {
+        id: currentUid,
+        accountId: `AE-${currentUid.slice(0, 8).toUpperCase()}`,
+        fullName:
+          accountDoc?.displayName ||
+          fbUser?.displayName ||
+          fbUser?.email?.split("@")[0] ||
+          "",
+        email: accountDoc?.email || fbUser?.email || "",
+        photoUrl: accountDoc?.photoUrl || fbUser?.photoURL || undefined,
+        role:
+          accountDoc?.role === "admin" ||
+          Boolean(fbUser?.emailVerified && isBootstrappedAdminEmail(fbUser?.email))
+            ? "admin"
+            : "user",
+        authProvider: "google",
+        acceptedTermsAt: accountDoc?.acceptedTermsAt,
+        onboarded: true,
+      });
+
+      // Read strictly UID-scoped local cache (returns empty arrays for a new user; NEVER demo data)
+      const localProfile = storage.loadUserProfile(currentUid);
+      const localCases = storage.loadCases(currentUid);
+      const localDocs = storage.loadDocuments(currentUid);
+      const localNotes = storage.loadNotes(currentUid);
+      const localLetters = storage.loadSentLetters(currentUid);
+      const localMessages = storage.loadChatHistory(currentUid);
+      const localSessions = storage.loadRecentUnsavedChats(currentUid);
+      const localDraft = storage.loadChatDraft(currentUid);
+      const localLetterDraft = storage.loadLetterDraft(currentUid);
+      const localBroadcasts = storage.loadBroadcastMessages(currentUid);
+
+      let nextProfile: UserProfile = {
+        ...baseUser,
+        ...(localProfile.id === currentUid ? localProfile : {}),
+        id: currentUid,
+        accountId: `AE-${currentUid.slice(0, 8).toUpperCase()}`,
+        fullName:
+          localProfile.fullName ||
+          baseUser.fullName,
+        email: baseUser.email || localProfile.email,
+        photoUrl: baseUser.photoUrl,
+        role: baseUser.role,
+        authProvider: "google",
+        onboarded: true,
+      };
+      let nextCases = localCases;
+      let nextDocs = localDocs;
+      let nextNotes = localNotes;
+      let nextLetters = localLetters;
+      let nextMessages = localMessages;
+      let nextSessions = localSessions;
+
+      try {
+        // Query Firestore strictly with where("userId", "==", currentUid)
+        const remote = await loadUserWorkspaceFromFirestore(currentUid);
+        if (cancelled) return;
+
+        if (remote.profile) {
+          nextProfile = {
+            ...nextProfile,
+            ...remote.profile,
+            id: currentUid,
+            accountId: `AE-${currentUid.slice(0, 8).toUpperCase()}`,
+            email: baseUser.email || remote.profile.email || nextProfile.email,
+            photoUrl: baseUser.photoUrl,
+            role: baseUser.role,
+            authProvider: "google",
+            onboarded: true,
+          };
+        }
+
+        // Firestore is authoritative when reachable; merge only same-UID local records if any
+        nextCases = remote.cases.length > 0 ? remote.cases : localCases;
+        nextDocs = remote.documents.length > 0 ? remote.documents : localDocs;
+        nextNotes = remote.notes.length > 0 ? remote.notes : localNotes;
+        nextLetters = remote.sentLetters.length > 0 ? remote.sentLetters : localLetters;
+        nextMessages = remote.chatMessages.length > 0 ? remote.chatMessages : localMessages;
+        nextSessions = remote.recentUnsavedChats.length > 0 ? remote.recentUnsavedChats : localSessions;
+      } catch (err) {
+        console.warn(
+          "Firestore workspace load fell back to UID-scoped local cache:",
+          err instanceof Error ? err.message : err
+        );
+      }
+
+      if (cancelled) return;
+
+      // Defensive userId filtering: records without userId or with another userId are strictly dropped
+      const ownedCases = nextCases.filter((c) => c && c.userId === currentUid);
+      const ownedDocs = nextDocs.filter((d) => d && d.userId === currentUid);
+      const ownedNotes = nextNotes.filter((n) => n && n.userId === currentUid);
+      const ownedLetters = nextLetters.filter((l) => l && l.userId === currentUid);
+      const ownedMessages = nextMessages.filter(
+        (m) => m && m.id !== "msg_init" && m.userId === currentUid
+      );
+      const ownedSessions = nextSessions.filter((s) => s && s.userId === currentUid);
+      const ownedBroadcasts = localBroadcasts.filter((b) => b && b.userId === currentUid);
+
+      setUserState(nextProfile);
+      setCasesState(ownedCases);
+      setDocumentsState(ownedDocs);
+      setNotesState(ownedNotes);
+      setSentLettersState(ownedLetters);
+      setRecentUnsavedChatsState(ownedSessions);
+      setBroadcastMessagesState(ownedBroadcasts);
+      setChatDraftState(localDraft);
+      setSavedLetterDraftState(localLetterDraft);
+      setForumPostsState(storage.loadForumPosts(currentUid));
+      setVoiceConfigState(storage.loadVoiceConfig(currentUid));
+      setPromoCodesState(storage.loadPromoCodes(currentUid));
+      setMarketingPopupConfigState(storage.loadMarketingPopupConfig(currentUid));
+
+      const isAdminUser = nextProfile.role === "admin";
+      setAdminUsersState(storage.loadAdminUsers(isAdminUser, currentUid));
+      setAdminChatDeliveryLogsState(storage.loadAdminChatDeliveryLogs(isAdminUser, currentUid));
+
+      // Load UID-scoped offline queue only if present
+      try {
+        const rawOff = localStorage.getItem(
+          storage.getScopedStorageKey("ask_elon_offline_settings", currentUid)
+        );
+        if (rawOff) {
+          setOfflineSettingsState({ ...defaultOfflineSettings(), ...JSON.parse(rawOff) });
+        }
+        const rawPending = localStorage.getItem(
+          storage.getScopedStorageKey("ask_elon_pending_sync_actions", currentUid)
+        );
+        if (rawPending) {
+          const parsedPending = JSON.parse(rawPending);
+          if (Array.isArray(parsedPending)) {
+            setPendingSyncActionsState(parsedPending);
+          }
+        }
+      } catch {}
+
+      const greeting = buildGreetingMessage(activeLocale, currentUid);
+      setChatMessagesState(ownedMessages.length > 0 ? [greeting, ...ownedMessages] : [greeting]);
+      setLoadedForUid(currentUid);
+    };
+
+    void hydrateWorkspaceForUid();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, currentUid, resetInMemoryWorkspaceState]);
+
+  // Synchronize auth accountDoc metadata (displayName, role, photoUrl, acceptedTermsAt) in memory
+  // WITHOUT writing ask_elon_user_profile or ask_elon_admin_users into localStorage on clean registration
+  useEffect(() => {
+    if (!currentUid || loadedForUid !== currentUid) return;
+    setUserState((prev) => {
+      const syncedName =
+        prev.fullName ||
+        accountDoc?.displayName ||
+        firebaseUser?.displayName ||
+        firebaseUser?.email?.split("@")[0] ||
+        "";
+      const syncedEmail = accountDoc?.email || firebaseUser?.email || prev.email;
+      const syncedPhoto = accountDoc?.photoUrl || firebaseUser?.photoURL || prev.photoUrl;
+      const syncedAccountId = `AE-${currentUid.slice(0, 8).toUpperCase()}`;
+      const isVerifiedBootstrappedAdmin = Boolean(
+        firebaseUser?.emailVerified && isBootstrappedAdminEmail(firebaseUser?.email)
+      );
+      const syncedRole: "user" | "admin" =
+        accountDoc?.role === "admin" || isVerifiedBootstrappedAdmin ? "admin" : "user";
+      const syncedTermsAt = accountDoc?.acceptedTermsAt || prev.acceptedTermsAt;
+
+      if (
+        prev.id === currentUid &&
+        prev.accountId === syncedAccountId &&
+        prev.fullName === syncedName &&
+        prev.email === syncedEmail &&
+        prev.photoUrl === syncedPhoto &&
+        prev.role === syncedRole &&
+        prev.acceptedTermsAt === syncedTermsAt &&
+        prev.authProvider === "google" &&
+        prev.onboarded
+      ) {
+        return prev;
+      }
+
+      return {
+        ...prev,
+        id: currentUid,
+        accountId: syncedAccountId,
+        fullName: syncedName,
+        email: syncedEmail,
+        photoUrl: syncedPhoto,
+        role: syncedRole,
+        acceptedTermsAt: syncedTermsAt,
+        authProvider: "google",
+        onboarded: true,
+      };
+    });
+
+    const isAdminNow =
+      accountDoc?.role === "admin" ||
+      Boolean(firebaseUser?.emailVerified && isBootstrappedAdminEmail(firebaseUser?.email));
+
+    if (isAdminNow) {
+      setAdminUsersState((prev) =>
+        prev.length > 0 ? prev : storage.loadAdminUsers(true, currentUid)
+      );
+      setAdminChatDeliveryLogsState((prev) =>
+        prev.length > 0 ? prev : storage.loadAdminChatDeliveryLogs(true, currentUid)
+      );
+    }
+  }, [currentUid, loadedForUid, firebaseUser, accountDoc]);
 
   const t = useCallback((key: string) => getTranslation(key, locale), [locale]);
 
@@ -515,27 +798,36 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const setChatDraft = useCallback((draft: string) => {
     setChatDraftState(draft);
-    storage.saveChatDraft(draft);
+    const uid = currentUidRef.current;
+    if (uid) {
+      storage.saveChatDraft(draft, uid);
+    }
   }, []);
 
-  // Keep chat input draft persisted in localStorage and synchronized across tabs/navigation
+  // Keep chat input draft persisted under UID-scoped key (never writes empty keys on clean mount)
   useEffect(() => {
-    storage.saveChatDraft(chatDraft);
-  }, [chatDraft]);
+    if (!currentUid || loadedForUid !== currentUid) return;
+    storage.saveChatDraft(chatDraft, currentUid);
+  }, [chatDraft, currentUid, loadedForUid]);
 
   useEffect(() => {
+    if (!currentUid) return;
+    const scopedDraftKey = storage.getScopedStorageKey(storage.STORAGE_KEYS.CHAT_DRAFT, currentUid);
     const handleDraftStorageSync = (e: StorageEvent) => {
-      if (e.key === "ask_elon_chat_draft") {
+      if (e.key === scopedDraftKey) {
         setChatDraftState(e.newValue ?? "");
       }
     };
     window.addEventListener("storage", handleDraftStorageSync);
     return () => window.removeEventListener("storage", handleDraftStorageSync);
-  }, []);
+  }, [currentUid]);
 
   const saveCurrentLetterDraft = useCallback((draft: SavedLetterDraft | null) => {
     setSavedLetterDraftState(draft);
-    storage.saveLetterDraft(draft);
+    const uid = currentUidRef.current;
+    if (uid) {
+      storage.saveLetterDraft(draft, uid);
+    }
   }, []);
 
   const queuedChatMessagesCount = chatMessages.filter(
@@ -724,19 +1016,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
         const assistantMsg: ChatMessage = {
           id: assistantId,
+          userId: currentUidRef.current || undefined,
           role: "assistant",
           text: reply,
           timestamp: assistantTimestamp,
+          createdAtMs: Date.now(),
           threadId: queuedMsg.threadId,
           status: "sent",
         };
 
+        const sentUserMsg: ChatMessage = {
+          ...queuedMsg,
+          userId: currentUidRef.current || queuedMsg.userId,
+          status: "sent",
+        };
         workingChat = workingChat.map((m) =>
-          m.id === queuedMsg.id ? { ...m, status: "sent" as const } : m
+          m.id === queuedMsg.id ? sentUserMsg : m
         );
         workingChat = [...workingChat, assistantMsg];
         setChatMessagesState(workingChat);
-        storage.saveChatHistory(workingChat);
+        const uid = currentUidRef.current;
+        if (uid) {
+          storage.saveChatHistory(workingChat, uid);
+          safeSync(upsertUserChatMessage(uid, sentUserMsg));
+          safeSync(upsertUserChatMessage(uid, assistantMsg));
+        }
       }
     } finally {
       setIsChatLoading(false);
@@ -747,11 +1051,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // Remove a single pending sync action from the queue
   const removePendingSyncAction = useCallback(
     (id: string) => {
+      const uid = currentUidRef.current;
       setPendingSyncActionsState((prev) => {
         const next = prev.filter((item) => item.id !== id);
-        try {
-          localStorage.setItem("ask_elon_pending_sync_actions", JSON.stringify(next));
-        } catch {}
+        if (uid) {
+          try {
+            const key = storage.getScopedStorageKey("ask_elon_pending_sync_actions", uid);
+            if (next.length === 0) {
+              localStorage.removeItem(key);
+            } else {
+              localStorage.setItem(key, JSON.stringify(next));
+            }
+          } catch {}
+        }
         return next;
       });
       showToast(
@@ -768,9 +1080,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // Remove a single queued chat message
   const removeQueuedChatMessage = useCallback(
     (messageId: string) => {
+      const uid = currentUidRef.current;
       setChatMessagesState((prev) => {
         const next = prev.filter((m) => m.id !== messageId);
-        storage.saveChatHistory(next);
+        if (uid) {
+          storage.saveChatHistory(next, uid);
+          safeSync(deleteUserChatMessageFromFirestore(uid, messageId));
+        }
         return next;
       });
       showToast(
@@ -821,9 +1137,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     savePendingSyncActions([]);
     setOfflineSettingsState((prev) => {
       const next = { ...prev, lastSyncedAt: nowTime };
-      try {
-        localStorage.setItem("ask_elon_offline_settings", JSON.stringify(next));
-      } catch {}
+      const uid = currentUidRef.current;
+      if (uid) {
+        try {
+          localStorage.setItem(
+            storage.getScopedStorageKey("ask_elon_offline_settings", uid),
+            JSON.stringify(next)
+          );
+        } catch {}
+      }
       return next;
     });
 
@@ -848,9 +1170,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     (updates: Partial<OfflineSettingsConfig>) => {
       setOfflineSettingsState((prev) => {
         const next: OfflineSettingsConfig = { ...prev, ...updates };
-        try {
-          localStorage.setItem("ask_elon_offline_settings", JSON.stringify(next));
-        } catch {}
+        const uid = currentUidRef.current;
+        if (uid) {
+          try {
+            localStorage.setItem(
+              storage.getScopedStorageKey("ask_elon_offline_settings", uid),
+              JSON.stringify(next)
+            );
+          } catch {}
+        }
         return next;
       });
 
@@ -927,9 +1255,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
           savePendingSyncActions([]);
           setOfflineSettingsState((prevCfg) => {
             const next = { ...prevCfg, lastSyncedAt: nowTime };
-            try {
-              localStorage.setItem("ask_elon_offline_settings", JSON.stringify(next));
-            } catch {}
+            const uid = currentUidRef.current;
+            if (uid) {
+              try {
+                localStorage.setItem(
+                  storage.getScopedStorageKey("ask_elon_offline_settings", uid),
+                  JSON.stringify(next)
+                );
+              } catch {}
+            }
             return next;
           });
         } else {
@@ -958,34 +1292,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     savePendingSyncActions,
   ]);
 
-  // Sync user profile from server on mount (if present on server)
-  useEffect(() => {
-    const accountKey = user.accountId || user.id;
-    if (!accountKey || isSimulatedOffline) return;
-    let cancelled = false;
-    fetch(`/api/profile/${encodeURIComponent(accountKey)}`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!cancelled && data?.ok && data.profile) {
-          setUserState((prev) => {
-            const merged = { ...prev, ...data.profile };
-            storage.saveUserProfile(merged);
-            return merged;
-          });
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
   const updateUser = (updates: Partial<UserProfile>) => {
+    const uid = currentUidRef.current;
     let updatedProfileSnapshot: UserProfile | null = null;
     setUserState((prev) => {
       const next: UserProfile = {
         ...prev,
         ...updates,
+        id: uid || prev.id,
         isPro:
           updates.free_access !== undefined
             ? updates.free_access
@@ -994,55 +1308,38 @@ export function AppProvider({ children }: { children: ReactNode }) {
             : updates.isPro ?? prev.isPro,
       };
       updatedProfileSnapshot = next;
-      storage.saveUserProfile(next);
-
-      // Sync active user into adminUsers table
-      setAdminUsersState((prevUsers) => {
-        const updatedList = prevUsers.map((u) =>
-          u.id === next.id
-            ? {
-                ...u,
-                ...next,
-                city: next.city || u.city || "Dartford, Kent",
-                registeredAt: next.registeredAt || u.registeredAt || "2026-03-15",
-                free_access: Boolean(next.free_access ?? u.free_access),
-                subscriptionStatus: next.free_access
-                  ? ("free_access" as const)
-                  : next.isPro
-                  ? ("active_pro" as const)
-                  : ("free" as const),
-              }
-            : u
-        );
-        storage.saveAdminUsers(updatedList);
-        return updatedList;
-      });
+      if (uid) {
+        storage.saveUserProfile(next, uid);
+        if (next.role === "admin") {
+          setAdminUsersState((prevUsers) => {
+            const updatedList = prevUsers.map((u) =>
+              u.id === next.id
+                ? {
+                    ...u,
+                    ...next,
+                    city: next.city || u.city || "",
+                    registeredAt: next.registeredAt || u.registeredAt || new Date().toISOString().slice(0, 10),
+                    free_access: Boolean(next.free_access ?? u.free_access),
+                    subscriptionStatus: next.free_access
+                      ? ("free_access" as const)
+                      : next.isPro
+                      ? ("active_pro" as const)
+                      : ("free" as const),
+                  }
+                : u
+            );
+            storage.saveAdminUsers(updatedList, uid, true);
+            return updatedList;
+          });
+        }
+      }
 
       return next;
     });
 
-    if (updatedProfileSnapshot) {
-      if (isOnline) {
-        fetch("/api/profile", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(updatedProfileSnapshot),
-        }).catch(() => {
-          appendPendingSyncAction({
-            type: "profile_sync",
-            title:
-              locale === "pl"
-                ? "Synchronizacja profilu użytkownika"
-                : locale === "ro"
-                ? "Sincronizare profil utilizator"
-                : "User profile sync",
-            subtitle:
-              locale === "pl"
-                ? "Oczekuje na połączenie z serwerem"
-                : "Awaiting server connection",
-          });
-        });
-      } else {
+    if (updatedProfileSnapshot && uid) {
+      safeSync(upsertUserWorkspaceProfile(uid, updatedProfileSnapshot));
+      if (!isOnline) {
         appendPendingSyncAction({
           type: "profile_sync",
           title:
@@ -1062,28 +1359,34 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const addCase = (newCaseData: Omit<WorkplaceCase, "id" | "createdAt" | "updatedAt" | "notes">): string => {
-    const id = `case_${Date.now()}`;
+    const uid = currentUidRef.current;
+    const id = `case_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const nowIso = new Date().toISOString();
     const created: WorkplaceCase = {
       ...newCaseData,
       id,
+      userId: uid || undefined,
       createdAt: nowIso,
       updatedAt: nowIso,
       notes: []
     };
     const updated = [created, ...cases];
     setCasesState(updated);
-    storage.saveCases(updated);
+    if (uid) {
+      storage.saveCases(updated, uid);
+      safeSync(upsertUserCase(uid, created));
+    }
     triggerHaptic("success");
 
-    // Increment formalCasesCount in analytics
-    setAdminUsersState((prevUsers) => {
-      const nextList = prevUsers.map((u) =>
-        u.id === user.id ? { ...u, formalCasesCount: (u.formalCasesCount || 0) + 1 } : u
-      );
-      storage.saveAdminUsers(nextList);
-      return nextList;
-    });
+    if (uid && user.role === "admin") {
+      setAdminUsersState((prevUsers) => {
+        const nextList = prevUsers.map((u) =>
+          u.id === user.id ? { ...u, formalCasesCount: (u.formalCasesCount || 0) + 1 } : u
+        );
+        storage.saveAdminUsers(nextList, uid, true);
+        return nextList;
+      });
+    }
 
     if (!isOnline || !offlineSettings.backgroundSyncEnabled) {
       appendPendingSyncAction({
@@ -1098,62 +1401,83 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const updateCaseStatus = (id: string, status: "open" | "resolved") => {
+    const uid = currentUidRef.current;
     const updated = cases.map((c) => (c.id === id ? { ...c, status, updatedAt: new Date().toISOString() } : c));
     setCasesState(updated);
-    storage.saveCases(updated);
+    if (uid) {
+      storage.saveCases(updated, uid);
+      const changed = updated.find((c) => c.id === id);
+      if (changed) safeSync(upsertUserCase(uid, changed));
+    }
   };
 
   const addCaseNote = (caseId: string, noteText: string) => {
+    const uid = currentUidRef.current;
     const nowStr = new Date().toISOString().replace("T", " ").slice(0, 16);
     const newNote = {
       id: `cn_${Date.now()}`,
       text: noteText,
       date: nowStr,
-      author: user.fullName || "Artur Kowalski"
+      author: user.fullName || (locale === "pl" ? "Pracownik" : "Worker")
     };
     const updated = cases.map((c) =>
       c.id === caseId ? { ...c, updatedAt: new Date().toISOString(), notes: [...c.notes, newNote] } : c
     );
     setCasesState(updated);
-    storage.saveCases(updated);
+    if (uid) {
+      storage.saveCases(updated, uid);
+      const changed = updated.find((c) => c.id === caseId);
+      if (changed) safeSync(upsertUserCase(uid, changed));
+    }
     showToast(t("caseNotes"));
   };
 
   const startChatAboutCase = (caseItem: WorkplaceCase) => {
+    const uid = currentUidRef.current;
     setActiveCaseId(caseItem.id);
     setActiveTab("chat");
     const promptText = `Chciałbym porozmawiać o mojej sprawie: "${caseItem.title}" u pracodawcy ${caseItem.employer} (Branża: ${caseItem.sector}). Opis sprawy: ${caseItem.description}`;
 
     if (!isOnline) {
       const queuedMsg: ChatMessage = {
-        id: `msg_${Date.now()}`,
+        id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        userId: uid || undefined,
         role: "user",
         text: promptText,
         timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        createdAtMs: Date.now(),
         threadId: caseItem.id,
         status: "queued"
       };
       const newChat = [...chatMessages, queuedMsg];
       setChatMessagesState(newChat);
-      storage.saveChatHistory(newChat);
+      if (uid) {
+        storage.saveChatHistory(newChat, uid);
+        safeSync(upsertUserChatMessage(uid, queuedMsg));
+      }
       showToast(t("netLostDuringChatToast"));
       return;
     }
 
     const promptMsg: ChatMessage = {
-      id: `msg_${Date.now()}`,
+      id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      userId: uid || undefined,
       role: "user",
       text: promptText,
       timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      createdAtMs: Date.now(),
       threadId: caseItem.id,
       status: "sent"
     };
     const newChat = [...chatMessages, promptMsg];
     setChatMessagesState(newChat);
-    storage.saveChatHistory(newChat);
+    if (uid) {
+      storage.saveChatHistory(newChat, uid);
+      safeSync(upsertUserChatMessage(uid, promptMsg));
+    }
 
     // Trigger AI reaction with live streaming
-    const replyId = `msg_${Date.now() + 1}`;
+    const replyId = `msg_${Date.now() + 1}_${Math.random().toString(36).slice(2, 6)}`;
     const replyTimestamp = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     setIsChatLoading(true);
     askElonAIStream(
@@ -1171,9 +1495,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
           ...newChat,
           {
             id: replyId,
+            userId: uid || undefined,
             role: "assistant",
             text: partialText,
             timestamp: replyTimestamp,
+            createdAtMs: Date.now(),
             threadId: caseItem.id,
             status: "sent",
           },
@@ -1183,15 +1509,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
       .then((reply) => {
         const replyMsg: ChatMessage = {
           id: replyId,
+          userId: uid || undefined,
           role: "assistant",
           text: reply,
           timestamp: replyTimestamp,
+          createdAtMs: Date.now(),
           threadId: caseItem.id,
           status: "sent",
         };
         const finalChat = [...newChat, replyMsg];
         setChatMessagesState(finalChat);
-        storage.saveChatHistory(finalChat);
+        if (uid) {
+          storage.saveChatHistory(finalChat, uid);
+          safeSync(upsertUserChatMessage(uid, replyMsg));
+        }
         const detectedSentiment = analyzeAiResponseSentiment(reply, promptMsg.text);
         if (detectedSentiment) {
           setAiResponseSentiment(detectedSentiment);
@@ -1202,6 +1533,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const saveSentLetter = (letterData: Omit<SentLetter, "id" | "date">, silent: boolean = false) => {
+    const uid = currentUidRef.current;
     if (!silent) triggerHaptic("success");
     const classified = classifySentLetter(letterData);
     setSentLettersState((prev) => {
@@ -1212,14 +1544,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       const newSent: SentLetter = {
         ...letterData,
-        id: `sent_${Date.now()}`,
+        id: `sent_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        userId: uid || undefined,
         date: new Date().toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }),
         primaryTag: classified.primaryTag,
         tags: classified.tags,
         statutoryReference: letterData.statutoryReference || classified.statutoryReference,
       };
       const updated = [newSent, ...prev];
-      storage.saveSentLetters(updated);
+      if (uid) {
+        storage.saveSentLetters(updated, uid);
+        safeSync(upsertUserSentLetter(uid, newSent));
+      }
       return updated;
     });
     if (!isOnline || !offlineSettings.backgroundSyncEnabled) {
@@ -1235,21 +1571,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const removeSentLetter = (id: string) => {
+    const uid = currentUidRef.current;
     setSentLettersState((prev) => {
       const updated = prev.filter((item) => item.id !== id);
-      storage.saveSentLetters(updated);
+      if (uid) {
+        storage.saveSentLetters(updated, uid);
+        safeSync(deleteUserSentLetterFromFirestore(uid, id));
+      }
       return updated;
     });
   };
 
   const toggleSentLetterTag = (id: string, tag: SentLetterCategoryTag) => {
+    const uid = currentUidRef.current;
     setSentLettersState((prev) => {
       const updated = prev.map((item) => {
         if (item.id !== id) return item;
         const currentTags = item.tags && item.tags.length > 0 ? [...item.tags] : [item.primaryTag || "Grievance"];
         let nextTags: SentLetterCategoryTag[];
         if (currentTags.includes(tag)) {
-          // If clicking an existing secondary tag, promote it to primaryTag; if already primaryTag and >1 tag, remove it
           if (item.primaryTag === tag && currentTags.length > 1) {
             nextTags = currentTags.filter((t) => t !== tag);
           } else {
@@ -1264,7 +1604,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
           tags: nextTags,
         };
       });
-      storage.saveSentLetters(updated);
+      if (uid) {
+        storage.saveSentLetters(updated, uid);
+        const changed = updated.find((item) => item.id === id);
+        if (changed) safeSync(upsertUserSentLetter(uid, changed));
+      }
       return updated;
     });
   };
@@ -1280,6 +1624,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       statuteOrFeatureBadge?: string;
     }
   ) => {
+    const uid = currentUidRef.current;
     const newPost: ForumPost = {
       id: `post_${Date.now()}`,
       author: user.fullName || "Worker_UK",
@@ -1298,11 +1643,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
     const updated = [newPost, ...forumPosts];
     setForumPostsState(updated);
-    storage.saveForumPosts(updated);
+    if (uid) storage.saveForumPosts(updated, uid);
     showToast(t("publishPost"));
   };
 
   const upvoteForumPost = (postId: string) => {
+    const uid = currentUidRef.current;
     const updated = forumPosts.map((p) => {
       if (p.id === postId) {
         const isUpvoted = p.userUpvoted;
@@ -1315,26 +1661,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return p;
     });
     setForumPostsState(updated);
-    storage.saveForumPosts(updated);
+    if (uid) storage.saveForumPosts(updated, uid);
   };
 
   const addForumComment = (postId: string, commentText: string) => {
+    const uid = currentUidRef.current;
     const newComment = {
       id: `c_${Date.now()}`,
-      author: user.fullName || "Artur Kowalski",
+      author: user.fullName || "Worker_UK",
       text: commentText,
       createdAt: new Date().toISOString()
     };
     const updated = forumPosts.map((p) => (p.id === postId ? { ...p, comments: [...p.comments, newComment] } : p));
     setForumPostsState(updated);
-    storage.saveForumPosts(updated);
+    if (uid) storage.saveForumPosts(updated, uid);
   };
 
   const addDocument = (doc: Omit<UserDocument, "id" | "uploadDate">): UserDocument => {
+    const uid = currentUidRef.current;
     const resolvedTag: DocumentCategoryTag =
       doc.categoryTag || getDefaultCategoryTagForType(doc.type, doc.mimeType);
     const newDoc: UserDocument = {
       ...doc,
+      userId: uid || undefined,
       categoryTag: resolvedTag,
       type: doc.type || mapCategoryTagToDocType(resolvedTag),
       id: `doc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1342,12 +1691,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
     const updated = [newDoc, ...documents];
     setDocumentsState(updated);
-    storage.saveDocuments(updated);
+    if (uid) {
+      storage.saveDocuments(updated, uid);
+      safeSync(upsertUserDocument(uid, newDoc));
+    }
     showToast(`[${resolvedTag}] ${newDoc.name}`);
     return newDoc;
   };
 
   const updateDocumentCategoryTag = (id: string, categoryTag: DocumentCategoryTag) => {
+    const uid = currentUidRef.current;
     const updated = documents.map((d) =>
       d.id === id
         ? {
@@ -1365,7 +1718,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
         : d
     );
     setDocumentsState(updated);
-    storage.saveDocuments(updated);
+    if (uid) {
+      storage.saveDocuments(updated, uid);
+      const changed = updated.find((d) => d.id === id);
+      if (changed) safeSync(upsertUserDocument(uid, changed));
+    }
     showToast(
       locale === "pl"
         ? `Zmieniono kategorię na: ${categoryTag}`
@@ -1376,9 +1733,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const removeDocument = (id: string) => {
+    const uid = currentUidRef.current;
     const updated = documents.filter((d) => d.id !== id);
     setDocumentsState(updated);
-    storage.saveDocuments(updated);
+    if (uid) {
+      storage.saveDocuments(updated, uid);
+      safeSync(deleteUserDocumentFromFirestore(uid, id));
+    }
   };
 
   const runDocumentAudit = (id: string) => {
@@ -1491,15 +1852,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
       };
     }
 
+    const uid = currentUidRef.current;
     const updated = documents.map((d) => (d.id === id ? { ...d, auditResult: auditRes } : d));
     setDocumentsState(updated);
-    storage.saveDocuments(updated);
+    if (uid) {
+      storage.saveDocuments(updated, uid);
+      const audited = updated.find((d) => d.id === id);
+      if (audited) safeSync(upsertUserDocument(uid, audited));
+    }
     showToast(`Audyt [${tag}] zakończony!`);
   };
 
   const addNote = (title: string, description: string, category: string) => {
+    const uid = currentUidRef.current;
     const newNote: WorkplaceNote = {
-      id: `note_${Date.now()}`,
+      id: `note_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      userId: uid || undefined,
       title,
       description,
       category,
@@ -1507,7 +1875,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
     const updated = [newNote, ...notes];
     setNotesState(updated);
-    storage.saveNotes(updated);
+    if (uid) {
+      storage.saveNotes(updated, uid);
+      safeSync(upsertUserNote(uid, newNote));
+    }
     if (!isOnline || !offlineSettings.backgroundSyncEnabled) {
       appendPendingSyncAction({
         type: "note_save",
@@ -1519,13 +1890,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const removeNote = (id: string) => {
+    const uid = currentUidRef.current;
     const updated = notes.filter((n) => n.id !== id);
     setNotesState(updated);
-    storage.saveNotes(updated);
+    if (uid) {
+      storage.saveNotes(updated, uid);
+      safeSync(deleteUserNoteFromFirestore(uid, id));
+    }
   };
 
   const sendChatMessage = async (text: string, attachedDocIds?: string[]) => {
     if (!text.trim() || isChatLoading) return;
+    const uid = currentUidRef.current;
 
     // Clear saved composer draft since message is now submitted
     setChatDraft("");
@@ -1534,50 +1910,61 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!isOnline) {
       triggerHaptic("warning");
       const queuedUserMsg: ChatMessage = {
-        id: `msg_${Date.now()}`,
+        id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        userId: uid || undefined,
         role: "user",
         text: text.trim(),
         timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        createdAtMs: Date.now(),
         threadId: activeCaseId || undefined,
         status: "queued"
       };
       const updatedOfflineChat = [...chatMessages, queuedUserMsg];
       setChatMessagesState(updatedOfflineChat);
-      storage.saveChatHistory(updatedOfflineChat);
+      if (uid) {
+        storage.saveChatHistory(updatedOfflineChat, uid);
+        safeSync(upsertUserChatMessage(uid, queuedUserMsg));
+      }
       showToast(t("netLostDuringChatToast"));
       return;
     }
     triggerHaptic("medium");
 
     const userMsg: ChatMessage = {
-      id: `msg_${Date.now()}`,
+      id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      userId: uid || undefined,
       role: "user",
       text: text.trim(),
       timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      createdAtMs: Date.now(),
       threadId: activeCaseId || undefined,
       status: "sent"
     };
     const newMessages = [...chatMessages, userMsg];
     setChatMessagesState(newMessages);
-    storage.saveChatHistory(newMessages);
+    if (uid) {
+      storage.saveChatHistory(newMessages, uid);
+      safeSync(upsertUserChatMessage(uid, userMsg));
+    }
     setIsChatLoading(true);
 
-    // Increment user dailyQueriesCount and chatQueriesCount in analytics
-    setAdminUsersState((prevUsers) => {
-      const nextList = prevUsers.map((u) =>
-        u.id === user.id
-          ? {
-              ...u,
-              dailyQueriesCount: (u.dailyQueriesCount || 0) + 1,
-              chatQueriesCount: (u.chatQueriesCount || 0) + 1,
-            }
-          : u
-      );
-      storage.saveAdminUsers(nextList);
-      return nextList;
-    });
+    if (uid && user.role === "admin") {
+      setAdminUsersState((prevUsers) => {
+        const nextList = prevUsers.map((u) =>
+          u.id === user.id
+            ? {
+                ...u,
+                dailyQueriesCount: (u.dailyQueriesCount || 0) + 1,
+                chatQueriesCount: (u.chatQueriesCount || 0) + 1,
+              }
+            : u
+        );
+        storage.saveAdminUsers(nextList, uid, true);
+        return nextList;
+      });
+    }
 
-    const assistantId = `msg_${Date.now() + 1}`;
+    const assistantId = `msg_${Date.now() + 1}_${Math.random().toString(36).slice(2, 6)}`;
     const assistantTimestamp = new Date().toLocaleTimeString([], {
       hour: "2-digit",
       minute: "2-digit",
@@ -1617,7 +2004,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
           attachedDocuments: resolvedAttachedDocs.length > 0 ? resolvedAttachedDocs : undefined,
         },
         (partialText) => {
-          // Do not overwrite if user switched to simulated offline mid-stream
           if (isSimulatedOffline || (typeof navigator !== "undefined" && !navigator.onLine)) {
             return;
           }
@@ -1625,9 +2011,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
             ...newMessages,
             {
               id: assistantId,
+              userId: uid || undefined,
               role: "assistant",
               text: partialText,
               timestamp: assistantTimestamp,
+              createdAtMs: Date.now(),
               threadId: activeCaseId || undefined,
               status: "sent",
             },
@@ -1635,13 +2023,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       );
 
-      // Check if user switched to offline while waiting for AI response
       if (isSimulatedOffline || (typeof navigator !== "undefined" && !navigator.onLine)) {
         const queuedFallback = newMessages.map((m) =>
           m.id === userMsg.id ? { ...m, status: "queued" as const } : m
         );
         setChatMessagesState(queuedFallback);
-        storage.saveChatHistory(queuedFallback);
+        if (uid) {
+          storage.saveChatHistory(queuedFallback, uid);
+        }
         setNetworkStatus("offline");
         showToast(t("netLostDuringChatToast"));
         return;
@@ -1649,24 +2038,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       const assistantMsg: ChatMessage = {
         id: assistantId,
+        userId: uid || undefined,
         role: "assistant",
         text: reply,
         timestamp: assistantTimestamp,
+        createdAtMs: Date.now(),
         threadId: activeCaseId || undefined,
         status: "sent",
       };
       const finalMessages = [...newMessages, assistantMsg];
       setChatMessagesState(finalMessages);
-      storage.saveChatHistory(finalMessages);
+      if (uid) {
+        storage.saveChatHistory(finalMessages, uid);
+        safeSync(upsertUserChatMessage(uid, assistantMsg));
+      }
 
-      // Evaluate sentiment of the AI's generated response ('happy' vs 'concerned')
       const detectedSentiment = analyzeAiResponseSentiment(reply, userMsg.text);
       if (detectedSentiment) {
         setAiResponseSentiment(detectedSentiment);
         triggerRobotReaction(detectedSentiment, 6500);
       }
 
-      // 1. Automatically extract any personal/workplace details the user provided in chat and update UserProfile
       const profileUpdates = extractProfileUpdatesFromChat(userMsg.text, reply);
       let effectiveUser = user;
       if (Object.keys(profileUpdates).length > 0) {
@@ -1682,7 +2074,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
         );
       }
 
-      // 2. Automatically save the generated 100% completed English document into the Pisma tab (sentLetters)
       const generatedDoc = buildPersonalizedEnglishLetterForChat(
         userMsg.text,
         reply,
@@ -1698,12 +2089,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         true
       );
     } catch {
-      // Mark message as queued so it retries automatically when connection recovers
       const queuedMessages = newMessages.map((m) =>
         m.id === userMsg.id ? { ...m, status: "queued" as const } : m
       );
       setChatMessagesState(queuedMessages);
-      storage.saveChatHistory(queuedMessages);
+      if (uid) {
+        storage.saveChatHistory(queuedMessages, uid);
+      }
       setNetworkStatus("offline");
       showToast(t("netLostDuringChatToast"));
     } finally {
@@ -1714,18 +2106,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // Helper to archive a conversation into the 10-recent-unsaved-conversations list
   const archiveConversationToUnsavedHistory = useCallback(
     (sessionId: string, messagesToArchive: ChatMessage[], draftText: string = "") => {
-      if (isCurrentChatSavedAsCaseRef.current) return;
+      const uid = currentUidRef.current;
+      if (!uid || isCurrentChatSavedAsCaseRef.current) return;
 
       let effectiveMessages = [...messagesToArchive];
       const hasUserMsg = effectiveMessages.some((m) => m.role === "user" && m.text.trim().length > 0);
 
-      // If exiting with an unsent draft and no user messages yet, include the draft as a user message
       if (!hasUserMsg && draftText.trim().length > 0) {
         effectiveMessages.push({
           id: `msg_draft_${Date.now()}`,
+          userId: uid,
           role: "user",
           text: draftText.trim(),
           timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          createdAtMs: Date.now(),
           status: "queued",
         });
       }
@@ -1734,23 +2128,36 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      setRecentUnsavedChatsState((prev) =>
-        storage.upsertRecentUnsavedChat(prev, sessionId, effectiveMessages)
-      );
+      setRecentUnsavedChatsState((prev) => {
+        const next = storage.upsertRecentUnsavedChat(prev, sessionId, effectiveMessages, uid);
+        const savedEntry = next.find((s) => s.id === sessionId);
+        if (savedEntry) {
+          safeSync(upsertUserChatSession(uid, savedEntry));
+        }
+        return next;
+      });
     },
     []
   );
 
   // Live sync: keep active unsaved conversation updated in the 10-item history as messages arrive
   useEffect(() => {
-    if (isCurrentChatSavedAsCaseRef.current) return;
-    const hasUserMsg = chatMessages.some((m) => m.role === "user" && m.text.trim().length > 0);
+    const uid = currentUidRef.current;
+    if (!uid || loadedForUid !== uid || isCurrentChatSavedAsCaseRef.current) return;
+    const hasUserMsg = chatMessages.some(
+      (m) => m.role === "user" && m.userId === uid && m.text.trim().length > 0
+    );
     if (!hasUserMsg) return;
 
-    setRecentUnsavedChatsState((prev) =>
-      storage.upsertRecentUnsavedChat(prev, activeUnsavedChatId, chatMessages)
-    );
-  }, [chatMessages, activeUnsavedChatId]);
+    setRecentUnsavedChatsState((prev) => {
+      const next = storage.upsertRecentUnsavedChat(prev, activeUnsavedChatId, chatMessages, uid);
+      const savedEntry = next.find((s) => s.id === activeUnsavedChatId);
+      if (savedEntry) {
+        safeSync(upsertUserChatSession(uid, savedEntry));
+      }
+      return next;
+    });
+  }, [chatMessages, activeUnsavedChatId, loadedForUid]);
 
   // Automatically save unsaved conversation to history upon exiting the app (beforeunload, pagehide, visibilitychange)
   const latestChatRef = useRef({
@@ -1769,24 +2176,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const handleAppExitSave = () => {
       try {
-        if (isCurrentChatSavedAsCaseRef.current) return;
+        const uid = currentUidRef.current;
+        if (!uid || isCurrentChatSavedAsCaseRef.current) return;
         const { sessionId, messages, draft } = latestChatRef.current;
         let effectiveMessages = [...messages];
-        const hasUserMsg = effectiveMessages.some((m) => m.role === "user" && m.text.trim().length > 0);
+        const hasUserMsg = effectiveMessages.some(
+          (m) => m.role === "user" && m.userId === uid && m.text.trim().length > 0
+        );
 
         if (!hasUserMsg && draft.trim().length > 0) {
           effectiveMessages.push({
             id: `msg_draft_${Date.now()}`,
+            userId: uid,
             role: "user",
             text: draft.trim(),
             timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+            createdAtMs: Date.now(),
             status: "queued",
           });
         }
 
         if (effectiveMessages.some((m) => m.role === "user" && m.text.trim().length > 0)) {
-          const currentStored = storage.loadRecentUnsavedChats();
-          storage.upsertRecentUnsavedChat(currentStored, sessionId, effectiveMessages);
+          const currentStored = storage.loadRecentUnsavedChats(uid);
+          storage.upsertRecentUnsavedChat(currentStored, sessionId, effectiveMessages, uid);
         }
       } catch {
         // Ignore storage errors during unload/visibilitychange
@@ -1811,54 +2223,48 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const clearChatMessages = () => {
+    const uid = currentUidRef.current;
     triggerHaptic("heavy");
-    // 1. Archive current unsaved conversation before resetting
     archiveConversationToUnsavedHistory(activeUnsavedChatId, chatMessages, chatDraft);
 
-    // 2. Start a fresh session with the clean welcome state
     const nextSessionId = `unsaved_${Date.now()}`;
     setActiveUnsavedChatId(nextSessionId);
     isCurrentChatSavedAsCaseRef.current = false;
 
-    const freshWelcomeMsg: ChatMessage[] = [
-      {
-        id: "msg_init",
-        role: "assistant",
-        text: getTranslation("elonGreeting", locale),
-        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        status: "sent"
-      }
-    ];
+    const freshWelcomeMsg: ChatMessage[] = [buildGreetingMessage(locale, uid)];
     setChatMessagesState(freshWelcomeMsg);
-    storage.saveChatHistory([]);
+    if (uid) {
+      storage.saveChatHistory([], uid);
+      safeSync(clearUserChatMessagesInFirestore(uid));
+    }
     setChatDraft("");
     setActiveCaseId(null);
     showToast(t("clearChat"));
   };
 
   const deleteChatMessage = (msgId: string) => {
+    const uid = currentUidRef.current;
     setChatMessagesState((prev) => {
       const remaining = prev.filter((m) => m.id !== msgId);
       const hasNonInitMessages = remaining.some((m) => m.id !== "msg_init");
       if (!hasNonInitMessages || remaining.length === 0) {
-        const freshWelcomeMsg: ChatMessage[] = [
-          {
-            id: "msg_init",
-            role: "assistant",
-            text: getTranslation("elonGreeting", locale),
-            timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-            status: "sent",
-          },
-        ];
-        storage.saveChatHistory([]);
+        const freshWelcomeMsg: ChatMessage[] = [buildGreetingMessage(locale, uid)];
+        if (uid) {
+          storage.saveChatHistory([], uid);
+          safeSync(deleteUserChatMessageFromFirestore(uid, msgId));
+        }
         return freshWelcomeMsg;
       }
-      storage.saveChatHistory(remaining);
+      if (uid) {
+        storage.saveChatHistory(remaining, uid);
+        safeSync(deleteUserChatMessageFromFirestore(uid, msgId));
+      }
       return remaining;
     });
   };
 
   const toggleFlagChatMessage = (msgId: string): boolean => {
+    const uid = currentUidRef.current;
     let nextFlagState = false;
     setChatMessagesState((prev) => {
       const updated = prev.map((m) => {
@@ -1866,13 +2272,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
         nextFlagState = !m.flaggedAsIncorrect;
         return { ...m, flaggedAsIncorrect: nextFlagState };
       });
-      storage.saveChatHistory(updated);
+      if (uid) {
+        storage.saveChatHistory(updated, uid);
+        const flagged = updated.find((m) => m.id === msgId);
+        if (flagged) safeSync(upsertUserChatMessage(uid, flagged));
+      }
       return updated;
     });
     return nextFlagState;
   };
 
   const pinChatMessageToCase = (msgId: string, explicitCaseId?: string): WorkplaceCase | null => {
+    const uid = currentUidRef.current;
     const targetMsg = chatMessages.find((m) => m.id === msgId);
     if (!targetMsg) return null;
 
@@ -1888,7 +2299,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ? "Elon · AI"
         : user.fullName || (locale === "pl" ? "Pracownik" : "Worker");
 
-    // Resolve target case: explicitCaseId -> message's threadId -> activeCaseId -> first open case -> first case
     const preferredCaseId = explicitCaseId || targetMsg.threadId || activeCaseId;
     let resolvedCase: WorkplaceCase | undefined = preferredCaseId
       ? cases.find((c) => c.id === preferredCaseId)
@@ -1897,7 +2307,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       resolvedCase = cases.find((c) => c.status === "open") || cases[0];
     }
 
-    // If no cases exist at all, create one automatically for this workspace
     if (!resolvedCase) {
       const nowIso = new Date().toISOString();
       const newPinItem: CasePinnedItem = {
@@ -1909,7 +2318,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         pinnedAt: nowFormatted,
       };
       const autoCase: WorkplaceCase = {
-        id: `case_${Date.now()}`,
+        id: `case_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        userId: uid || undefined,
         title:
           extractedText.length > 64
             ? `${extractedText.slice(0, 62).trim()}…`
@@ -1926,13 +2336,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
       };
       const nextCases = [autoCase, ...cases];
       setCasesState(nextCases);
-      storage.saveCases(nextCases);
+      if (uid) {
+        storage.saveCases(nextCases, uid);
+        safeSync(upsertUserCase(uid, autoCase));
+      }
       setActiveCaseId(autoCase.id);
       setChatMessagesState((prev) => {
         const next = prev.map((m) =>
           m.id === msgId ? { ...m, pinnedToCaseId: autoCase.id } : m
         );
-        storage.saveChatHistory(next);
+        if (uid) {
+          storage.saveChatHistory(next, uid);
+          const pinnedMsg = next.find((m) => m.id === msgId);
+          if (pinnedMsg) safeSync(upsertUserChatMessage(uid, pinnedMsg));
+        }
         return next;
       });
       return autoCase;
@@ -1952,20 +2369,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     const updatedCase: WorkplaceCase = {
       ...resolvedCase,
+      userId: uid || resolvedCase.userId,
       updatedAt: new Date().toISOString(),
       pinnedItems: [newPinnedEntry, ...filteredPinned],
     };
 
     const updatedCases = cases.map((c) => (c.id === targetId ? updatedCase : c));
     setCasesState(updatedCases);
-    storage.saveCases(updatedCases);
+    if (uid) {
+      storage.saveCases(updatedCases, uid);
+      safeSync(upsertUserCase(uid, updatedCase));
+    }
     setActiveCaseId(targetId);
 
     setChatMessagesState((prev) => {
       const next = prev.map((m) =>
         m.id === msgId ? { ...m, pinnedToCaseId: targetId } : m
       );
-      storage.saveChatHistory(next);
+      if (uid) {
+        storage.saveChatHistory(next, uid);
+        const pinnedMsg = next.find((m) => m.id === msgId);
+        if (pinnedMsg) safeSync(upsertUserChatMessage(uid, pinnedMsg));
+      }
       return next;
     });
 
@@ -1973,6 +2398,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const removeCasePinnedItem = (caseId: string, pinnedItemId: string) => {
+    const uid = currentUidRef.current;
     let removedMsgId: string | null = null;
     const updatedCases = cases.map((c) => {
       if (c.id !== caseId) return c;
@@ -1986,7 +2412,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       };
     });
     setCasesState(updatedCases);
-    storage.saveCases(updatedCases);
+    if (uid) {
+      storage.saveCases(updatedCases, uid);
+      const changed = updatedCases.find((c) => c.id === caseId);
+      if (changed) safeSync(upsertUserCase(uid, changed));
+    }
 
     if (removedMsgId) {
       setChatMessagesState((prev) => {
@@ -1995,40 +2425,60 @@ export function AppProvider({ children }: { children: ReactNode }) {
             ? { ...m, pinnedToCaseId: undefined }
             : m
         );
-        storage.saveChatHistory(next);
+        if (uid) {
+          storage.saveChatHistory(next, uid);
+          const unpinned = next.find((m) => m.id === removedMsgId);
+          if (unpinned) safeSync(upsertUserChatMessage(uid, unpinned));
+        }
         return next;
       });
     }
   };
 
   const restoreUnsavedChat = (id: string) => {
-    // Save current unsaved chat first if it has user messages
+    const uid = currentUidRef.current;
     if (id !== activeUnsavedChatId) {
       archiveConversationToUnsavedHistory(activeUnsavedChatId, chatMessages, chatDraft);
     }
-    const target = recentUnsavedChats.find((c) => c.id === id);
+    const target = recentUnsavedChats.find((c) => c.id === id && (!uid || c.userId === uid));
     if (!target) return;
 
     isCurrentChatSavedAsCaseRef.current = false;
     setActiveUnsavedChatId(target.id);
     setChatMessagesState(target.messages);
-    storage.saveChatHistory(target.messages);
+    if (uid) {
+      storage.saveChatHistory(target.messages, uid);
+    }
   };
 
   const removeUnsavedChat = (id: string) => {
+    const uid = currentUidRef.current;
     setRecentUnsavedChatsState((prev) => {
       const next = prev.filter((c) => c.id !== id);
-      storage.saveRecentUnsavedChats(next);
+      if (uid) {
+        storage.saveRecentUnsavedChats(next, uid);
+        safeSync(deleteUserChatSessionFromFirestore(uid, id));
+      }
       return next;
     });
   };
 
   const toggleUnsavedChatTag = (id: string, tag: ChatSessionTag) => {
+    const uid = currentUidRef.current;
     setRecentUnsavedChatsState((prev) => {
       const exists = prev.some((c) => c.id === id);
       let baseList = prev;
       if (!exists && id === activeUnsavedChatId) {
-        const built = storage.buildRecentUnsavedChatEntry(id, chatMessages);
+        const built = storage.buildRecentUnsavedChatEntry(
+          id,
+          chatMessages,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          uid
+        );
         if (built) {
           baseList = [built, ...prev];
         }
@@ -2045,19 +2495,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
           tags: updatedTags,
         };
       });
-      storage.saveRecentUnsavedChats(next);
+      if (uid) {
+        storage.saveRecentUnsavedChats(next, uid);
+        const changed = next.find((c) => c.id === id);
+        if (changed) safeSync(upsertUserChatSession(uid, changed));
+      }
       return next;
     });
   };
 
   const toggleArchiveUnsavedChat = (id: string) => {
+    const uid = currentUidRef.current;
     let targetArchivedState: boolean | null = null;
 
     setRecentUnsavedChatsState((prev) => {
       const exists = prev.some((c) => c.id === id);
       let baseList = prev;
       if (!exists && id === activeUnsavedChatId) {
-        const built = storage.buildRecentUnsavedChatEntry(id, chatMessages);
+        const built = storage.buildRecentUnsavedChatEntry(
+          id,
+          chatMessages,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          uid
+        );
         if (built) {
           baseList = [built, ...prev];
         }
@@ -2079,26 +2543,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
           archivedAt: nextArchived ? archivedDateLabel : undefined,
         };
       });
-      storage.saveRecentUnsavedChats(next);
+      if (uid) {
+        storage.saveRecentUnsavedChats(next, uid);
+        const changed = next.find((c) => c.id === id);
+        if (changed) safeSync(upsertUserChatSession(uid, changed));
+      }
       return next;
     });
 
-    // If the user archives the currently open live session, cleanly rotate to a fresh welcome session
     if (id === activeUnsavedChatId && targetArchivedState === true) {
       const nextSessionId = `unsaved_${Date.now()}`;
       setActiveUnsavedChatId(nextSessionId);
       isCurrentChatSavedAsCaseRef.current = false;
-      const freshWelcomeMsg: ChatMessage[] = [
-        {
-          id: "msg_init",
-          role: "assistant",
-          text: getTranslation("elonGreeting", locale),
-          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-          status: "sent",
-        },
-      ];
+      const freshWelcomeMsg: ChatMessage[] = [buildGreetingMessage(locale, uid)];
       setChatMessagesState(freshWelcomeMsg);
-      storage.saveChatHistory([]);
+      if (uid) {
+        storage.saveChatHistory([], uid);
+        safeSync(clearUserChatMessagesInFirestore(uid));
+      }
       setChatDraft("");
       setActiveCaseId(null);
     }
@@ -2153,20 +2615,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
       status: "open",
       priority: "medium"
     });
-    // Remove from unsaved history since it is now officially saved as a case
     isCurrentChatSavedAsCaseRef.current = true;
     removeUnsavedChat(activeUnsavedChatId);
     showToast(t("caseSavedToast"));
   };
 
   const markMessagesRead = () => {
+    const uid = currentUidRef.current;
     const updated = broadcastMessages.map((m) => ({ ...m, unread: false }));
     setBroadcastMessagesState(updated);
-    storage.saveBroadcastMessages(updated);
+    if (uid) storage.saveBroadcastMessages(updated, uid);
   };
 
   // Admin Hub: Update any user in the database (and sync active user if matching)
   const updateAdminUser = (userId: string, updates: Partial<AdminManagedUser>) => {
+    const uid = currentUidRef.current;
     setAdminUsersState((prev) => {
       const nextList = prev.map((u) => {
         if (u.id !== userId) return u;
@@ -2189,12 +2652,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
         return merged;
       });
-      storage.saveAdminUsers(nextList);
+      if (uid && user.role === "admin") {
+        storage.saveAdminUsers(nextList, uid, true);
+      }
 
       const updatedActive = nextList.find((u) => u.id === user.id);
       if (updatedActive && userId === user.id) {
         setUserState(updatedActive);
-        storage.saveUserProfile(updatedActive);
+        if (uid) storage.saveUserProfile(updatedActive, uid);
       }
 
       return nextList;
@@ -2204,6 +2669,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // Admin Hub: Generate secure password reset token & link for user
   const resetAdminUserPassword = (userId: string) => {
+    const uid = currentUidRef.current;
     const target = adminUsers.find((u) => u.id === userId);
     const email = target?.email || "user@example.co.uk";
     const randA = Math.random().toString(36).slice(2, 6).toUpperCase();
@@ -2227,7 +2693,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
           ? { ...u, lastPasswordResetToken: token, lastPasswordResetAt: nowStr }
           : u
       );
-      storage.saveAdminUsers(nextList);
+      if (uid && user.role === "admin") {
+        storage.saveAdminUsers(nextList, uid, true);
+      }
       return nextList;
     });
 
@@ -2237,6 +2705,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // Admin Hub: Promo Codes Management & Validation
   const addPromoCode = (item: Omit<PromoCodeItem, "id" | "usedCount" | "createdAt">) => {
+    const uid = currentUidRef.current;
     const cleanCode = item.code.trim().toUpperCase();
     if (!cleanCode) return;
     const created: PromoCodeItem = {
@@ -2249,16 +2718,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setPromoCodesState((prev) => {
       const filtered = prev.filter((p) => p.code.toUpperCase() !== cleanCode);
       const next = [created, ...filtered];
-      storage.savePromoCodes(next);
+      if (uid) storage.savePromoCodes(next, uid);
       return next;
     });
     showToast(`Utworzono kod rabatowy ${cleanCode}!`);
   };
 
   const removePromoCode = (id: string) => {
+    const uid = currentUidRef.current;
     setPromoCodesState((prev) => {
       const next = prev.filter((p) => p.id !== id);
-      storage.savePromoCodes(next);
+      if (uid) storage.savePromoCodes(next, uid);
       return next;
     });
     showToast("Usunięto kod promocyjny.");
@@ -2297,6 +2767,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const redeemPromoCode = (codeStr: string) => {
+    const uid = currentUidRef.current;
     const res = validatePromoCode(codeStr);
     if (!res.valid || !res.promo) {
       showToast(res.errorReason || t("promoInvalid"));
@@ -2307,7 +2778,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const next = prev.map((p) =>
         p.id === res.promo!.id ? { ...p, usedCount: p.usedCount + 1 } : p
       );
-      storage.savePromoCodes(next);
+      if (uid) storage.savePromoCodes(next, uid);
       return next;
     });
 
@@ -2324,6 +2795,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // Admin Hub: Marketing Pop-up Configurator
   const updateMarketingPopupConfig = (updates: Partial<MarketingPopupConfig>) => {
+    const uid = currentUidRef.current;
     setMarketingPopupConfigState((prev) => {
       const next: MarketingPopupConfig = {
         ...prev,
@@ -2336,7 +2808,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           minute: "2-digit",
         }),
       };
-      storage.saveMarketingPopupConfig(next);
+      if (uid) storage.saveMarketingPopupConfig(next, uid);
       return next;
     });
     showToast("Zapisano konfigurację pop-upa marketingowego!");
@@ -2354,6 +2826,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     title: string;
     message: string;
   }) => {
+    const uid = currentUidRef.current;
     const cleanTitle = title.trim() || (targetType === "broadcast" ? "Ogłoszenie systemowe" : "Wiadomość od Administratora");
     const cleanMsg = message.trim();
     if (!cleanMsg) return;
@@ -2368,7 +2841,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       minute: "2-digit",
     });
 
-    // 1. Save to Admin Delivery Logs
     const logItem: AdminChatDeliveryLog = {
       id: `adm_msg_${Date.now()}`,
       targetType,
@@ -2383,14 +2855,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
     setAdminChatDeliveryLogsState((prev) => {
       const next = [logItem, ...prev];
-      storage.saveAdminChatDeliveryLogs(next);
+      if (uid && user.role === "admin") {
+        storage.saveAdminChatDeliveryLogs(next, uid, true);
+      }
       return next;
     });
 
-    // 2. Also add to Notifications / Broadcast Inbox
     if (targetType === "broadcast" || targetUserId === user.id) {
       const newBroadcast: BroadcastMessage = {
         id: `bm_${Date.now()}`,
+        userId: uid || undefined,
         title: cleanTitle,
         content: cleanMsg,
         date: new Date().toISOString().slice(0, 10),
@@ -2398,14 +2872,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       };
       setBroadcastMessagesState((prev) => {
         const next = [newBroadcast, ...prev];
-        storage.saveBroadcastMessages(next);
+        if (uid) storage.saveBroadcastMessages(next, uid);
         return next;
       });
     }
 
-    // 3. Deliver directly into the main Chat window if Broadcast OR Direct to current user (or previewing in real time)
     const shouldDeliverToActiveChat =
-      targetType === "broadcast" || !targetUserId || targetUserId === user.id || true;
+      targetType === "broadcast" || !targetUserId || targetUserId === user.id;
 
     if (shouldDeliverToActiveChat) {
       const formattedChatText =
@@ -2415,9 +2888,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       const systemChatMsg: ChatMessage = {
         id: `msg_sys_${Date.now()}`,
+        userId: uid || undefined,
         role: "assistant",
         text: formattedChatText,
         timestamp: nowTime,
+        createdAtMs: Date.now(),
         status: "sent",
         isSystemBroadcast: true,
         systemMessageType: targetType,
@@ -2429,7 +2904,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       setChatMessagesState((prev) => {
         const next = [...prev, systemChatMsg];
-        storage.saveChatHistory(next);
+        if (uid) {
+          storage.saveChatHistory(next, uid);
+          safeSync(upsertUserChatMessage(uid, systemChatMsg));
+        }
         return next;
       });
     }
@@ -2442,53 +2920,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const logoutAndClearDevice = () => {
-    storage.clearUserSessionOnLogout();
-    const blankUser: UserProfile = {
-      id: `user_${Date.now()}`,
-      accountId: "",
-      fullName: "",
-      email: "",
-      phone: "",
-      homeAddress: "",
-      employerName: "",
-      companyNumber: "",
-      employerAddress: "",
-      jobTitle: "",
-      startDate: new Date().toISOString().slice(0, 10),
-      hourlyRate: 0,
-      hoursPerWeek: 0,
-      contractType: "permanent",
-      industry: "",
-      isPro: false,
-      free_access: false,
-      subscriptionStatus: "free",
-      role: "user",
-      onboarded: false,
-    };
-    setUserState(blankUser);
-    setCasesState([]);
-    setDocumentsState([]);
-    setNotesState([]);
-    setSentLettersState([]);
-    setBroadcastMessagesState([]);
-    setRecentUnsavedChatsState([]);
-    setPendingSyncActionsState([]);
-    setChatDraft("");
-    saveCurrentLetterDraft(null);
-    setActiveCaseId(null);
-    isCurrentChatSavedAsCaseRef.current = false;
-    setActiveUnsavedChatId(`unsaved_${Date.now()}`);
-    setChatMessagesState([
-      {
-        id: "msg_init",
-        role: "assistant",
-        text: getTranslation("elonGreeting", locale),
-        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        status: "sent",
-      },
-    ]);
-    setActiveTab("chat");
-    setIsMenuDrawerOpen(false);
+    storage.resetLocalSession(null);
+    resetInMemoryWorkspaceState(null, locale);
+    setLoadedForUid(null);
     showToast(
       locale === "pl"
         ? "Wylogowano i wyczyszczono dane z tego urządzenia."
@@ -2523,6 +2957,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         locale,
         setLocale,
         t,
+        isWorkspaceLoading,
         user,
         updateUser,
         networkStatus,

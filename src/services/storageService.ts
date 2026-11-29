@@ -32,8 +32,11 @@ import {
   initialMarketingPopupConfig
 } from "../data/mockData";
 import { ensureSentLetterTagged } from "../data/legalTemplates";
+import { CASE_BOX_DOCS_STORAGE_KEY } from "../utils/caseBoxStorage";
+import { MANUAL_CASE_DOCS_STORAGE_KEY } from "../utils/caseProgress";
 
-const STORAGE_KEYS = {
+export const STORAGE_KEYS = {
+  CURRENT_UID: "ask_elon_current_uid",
   USER: "ask_elon_user_profile",
   USER_ADMIN_MIGRATED: "ask_elon_admin_role_migrated_v2",
   NOTES_SPEC_MIGRATED: "ask_elon_notes_spec_migrated_v2",
@@ -54,49 +57,174 @@ const STORAGE_KEYS = {
   ADMIN_CHAT_LOGS: "ask_elon_admin_chat_logs",
   VOICE_CONFIG: "ask_elon_voice_config",
   THEME: "ask_elon_theme_mode"
-};
+} as const;
+
+const EXTRA_APP_STORAGE_KEYS = [
+  CASE_BOX_DOCS_STORAGE_KEY,
+  MANUAL_CASE_DOCS_STORAGE_KEY,
+  "ask_elon_offline_settings",
+  "ask_elon_pending_sync_actions",
+  "ask_elon_ai_doc_access",
+] as const;
+
+// Device-level settings preserved across account switches and logouts
+const PRESERVED_DEVICE_KEYS = new Set<string>([
+  STORAGE_KEYS.LOCALE,
+  STORAGE_KEYS.THEME,
+]);
 
 export const MAX_RECENT_UNSAVED_CHATS = 30;
 
-export function loadUserProfile(): UserProfile {
+export function getCurrentStoredUid(): string | null {
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.USER);
-    if (raw) {
-      const parsed = JSON.parse(raw) as UserProfile;
-      const migrated = localStorage.getItem(STORAGE_KEYS.USER_ADMIN_MIGRATED);
-      if (!migrated) {
-        parsed.role = "admin";
-        if (parsed.fullName === "Artur Kowalski" || !parsed.fullName) {
-          parsed.fullName = initialUserProfile.fullName;
-        }
-        if (parsed.accountId === "ELON-89241" || !parsed.accountId) {
-          parsed.accountId = initialUserProfile.accountId;
-        }
-        parsed.registeredAt = initialUserProfile.registeredAt;
-        parsed.contractType = initialUserProfile.contractType;
-        parsed.city = parsed.city || initialUserProfile.city;
-        parsed.sessionsToday = parsed.sessionsToday ?? initialUserProfile.sessionsToday;
-        parsed.sessionsLast7Days = parsed.sessionsLast7Days ?? initialUserProfile.sessionsLast7Days;
-        parsed.sessionsTotal = parsed.sessionsTotal ?? initialUserProfile.sessionsTotal;
-        parsed.dailyQueriesCount = parsed.dailyQueriesCount ?? initialUserProfile.dailyQueriesCount;
-        parsed.chatQueriesCount = parsed.chatQueriesCount ?? initialUserProfile.chatQueriesCount;
-        parsed.formalCasesCount = parsed.formalCasesCount ?? initialUserProfile.formalCasesCount;
-        localStorage.setItem(STORAGE_KEYS.USER_ADMIN_MIGRATED, "true");
-        localStorage.setItem(STORAGE_KEYS.USER, JSON.stringify(parsed));
-      }
-      return {
-        ...initialUserProfile,
-        ...parsed,
-      };
-    }
-    localStorage.setItem(STORAGE_KEYS.USER_ADMIN_MIGRATED, "true");
-  } catch {}
-  return initialUserProfile;
+    const val = localStorage.getItem(STORAGE_KEYS.CURRENT_UID);
+    return val && val.trim().length > 0 ? val.trim() : null;
+  } catch {
+    return null;
+  }
 }
 
-export function saveUserProfile(user: UserProfile): void {
+export function setCurrentStoredUid(uid: string | null): void {
   try {
-    localStorage.setItem(STORAGE_KEYS.USER, JSON.stringify(user));
+    if (uid && uid.trim().length > 0) {
+      localStorage.setItem(STORAGE_KEYS.CURRENT_UID, uid.trim());
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.CURRENT_UID);
+    }
+  } catch {}
+}
+
+export function getScopedStorageKey(baseKey: string, uid?: string | null): string {
+  const cleanUid = uid?.trim();
+  if (!cleanUid) return baseKey;
+  const suffix = baseKey.startsWith("ask_elon_") ? baseKey.slice("ask_elon_".length) : baseKey;
+  return `ask_elon_${cleanUid}_${suffix}`;
+}
+
+function removeKeyFromStorage(store: Storage | undefined, key: string): void {
+  if (!store) return;
+  try {
+    store.removeItem(key);
+  } catch {}
+}
+
+function purgeStorageArea(store: Storage | undefined): void {
+  if (!store) return;
+  try {
+    // 1. Explicitly remove every known STORAGE_KEYS entry except device settings (locale & theme)
+    Object.values(STORAGE_KEYS).forEach((key) => {
+      if (!PRESERVED_DEVICE_KEYS.has(key)) {
+        removeKeyFromStorage(store, key);
+      }
+    });
+
+    // 2. Explicitly remove extra module keys (caseBoxStorage, caseProgress, offline, AI toggle)
+    EXTRA_APP_STORAGE_KEYS.forEach((key) => {
+      removeKeyFromStorage(store, key);
+    });
+
+    // 3. Sweep any remaining ask_elon_* keys (including previous user's ask_elon_<uid>_* keys)
+    const keysToDelete: string[] = [];
+    for (let i = 0; i < store.length; i++) {
+      const k = store.key(i);
+      if (k && k.startsWith("ask_elon_") && !PRESERVED_DEVICE_KEYS.has(k)) {
+        keysToDelete.push(k);
+      }
+    }
+    keysToDelete.forEach((k) => removeKeyFromStorage(store, k));
+  } catch {}
+}
+
+/**
+ * Clears all localStorage and sessionStorage application data (including legacy keys,
+ * migration keys, case box/manual docs keys, and per-user cached keys), keeping ONLY
+ * device preferences (`ask_elon_locale`, `ask_elon_theme_mode`).
+ * When `nextUid` is provided, writes `ask_elon_current_uid` after clearing.
+ */
+export function resetLocalSession(nextUid?: string | null): void {
+  if (typeof window !== "undefined") {
+    purgeStorageArea(window.localStorage);
+    purgeStorageArea(window.sessionStorage);
+  } else {
+    try {
+      purgeStorageArea(typeof localStorage !== "undefined" ? localStorage : undefined);
+      purgeStorageArea(typeof sessionStorage !== "undefined" ? sessionStorage : undefined);
+    } catch {}
+  }
+
+  if (nextUid && nextUid.trim().length > 0) {
+    setCurrentStoredUid(nextUid.trim());
+  } else {
+    setCurrentStoredUid(null);
+  }
+}
+
+export function createEmptyUserProfile(
+  uid: string = "",
+  overrides: Partial<UserProfile> = {}
+): UserProfile {
+  const cleanUid = uid.trim();
+  return {
+    id: cleanUid,
+    accountId: cleanUid ? `AE-${cleanUid.slice(0, 8).toUpperCase()}` : "",
+    fullName: "",
+    email: "",
+    phone: "",
+    homeAddress: "",
+    employerName: "",
+    companyNumber: "",
+    employerAddress: "",
+    jobTitle: "",
+    startDate: "",
+    hourlyRate: 0,
+    hoursPerWeek: 0,
+    contractType: "permanent",
+    industry: "",
+    isPro: false,
+    free_access: false,
+    subscriptionStatus: "free",
+    role: "user",
+    onboarded: Boolean(cleanUid),
+    ...overrides,
+  };
+}
+
+export function loadUserProfile(
+  uid?: string | null,
+  options: { demoMode?: boolean } = {}
+): UserProfile {
+  const cleanUid = uid?.trim() || null;
+  if (cleanUid) {
+    try {
+      const raw = localStorage.getItem(getScopedStorageKey(STORAGE_KEYS.USER, cleanUid));
+      if (raw) {
+        const parsed = JSON.parse(raw) as UserProfile;
+        if (parsed && parsed.id === cleanUid) {
+          return {
+            ...createEmptyUserProfile(cleanUid),
+            ...parsed,
+            id: cleanUid,
+          };
+        }
+      }
+    } catch {}
+    return createEmptyUserProfile(cleanUid);
+  }
+
+  if (options.demoMode) {
+    return { ...initialUserProfile };
+  }
+  return createEmptyUserProfile("");
+}
+
+export function saveUserProfile(user: UserProfile, uid?: string | null): void {
+  const cleanUid = uid?.trim() || null;
+  if (!cleanUid || user.id !== cleanUid) return;
+  try {
+    localStorage.setItem(
+      getScopedStorageKey(STORAGE_KEYS.USER, cleanUid),
+      JSON.stringify({ ...user, id: cleanUid })
+    );
   } catch {}
 }
 
@@ -114,148 +242,282 @@ export function saveLocale(locale: Locale): void {
   } catch {}
 }
 
-export function loadCases(): WorkplaceCase[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.CASES);
-    if (raw) return JSON.parse(raw);
-  } catch {}
-  return initialCases;
+export function loadCases(
+  uid?: string | null,
+  options: { demoMode?: boolean } = {}
+): WorkplaceCase[] {
+  const cleanUid = uid?.trim() || null;
+  if (cleanUid) {
+    try {
+      const raw = localStorage.getItem(getScopedStorageKey(STORAGE_KEYS.CASES, cleanUid));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed.filter(
+            (item: WorkplaceCase) => item && typeof item.id === "string" && item.userId === cleanUid
+          );
+        }
+      }
+    } catch {}
+    return [];
+  }
+  return options.demoMode ? initialCases : [];
 }
 
-export function saveCases(cases: WorkplaceCase[]): void {
+export function saveCases(cases: WorkplaceCase[], uid?: string | null): void {
+  const cleanUid = uid?.trim() || null;
+  if (!cleanUid) return;
+  const scopedKey = getScopedStorageKey(STORAGE_KEYS.CASES, cleanUid);
   try {
-    localStorage.setItem(STORAGE_KEYS.CASES, JSON.stringify(cases));
+    const owned = cases.filter((c) => c && c.userId === cleanUid);
+    if (owned.length === 0) {
+      localStorage.removeItem(scopedKey);
+    } else {
+      localStorage.setItem(scopedKey, JSON.stringify(owned));
+    }
   } catch {}
 }
 
-export function loadForumPosts(): ForumPost[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.FORUM);
-    if (raw) return JSON.parse(raw);
-  } catch {}
+export function loadForumPosts(uid?: string | null): ForumPost[] {
+  const cleanUid = uid?.trim() || null;
+  if (cleanUid) {
+    try {
+      const raw = localStorage.getItem(getScopedStorageKey(STORAGE_KEYS.FORUM, cleanUid));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {}
+  }
   return initialForumPosts;
 }
 
-export function saveForumPosts(posts: ForumPost[]): void {
+export function saveForumPosts(posts: ForumPost[], uid?: string | null): void {
+  const cleanUid = uid?.trim() || null;
+  if (!cleanUid) return;
   try {
-    localStorage.setItem(STORAGE_KEYS.FORUM, JSON.stringify(posts));
+    localStorage.setItem(getScopedStorageKey(STORAGE_KEYS.FORUM, cleanUid), JSON.stringify(posts));
   } catch {}
 }
 
-export function loadDocuments(): UserDocument[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.DOCS);
-    if (raw) return JSON.parse(raw);
-  } catch {}
-  return initialDocuments;
+export function loadDocuments(
+  uid?: string | null,
+  options: { demoMode?: boolean } = {}
+): UserDocument[] {
+  const cleanUid = uid?.trim() || null;
+  if (cleanUid) {
+    try {
+      const raw = localStorage.getItem(getScopedStorageKey(STORAGE_KEYS.DOCS, cleanUid));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed.filter(
+            (item: UserDocument) => item && typeof item.id === "string" && item.userId === cleanUid
+          );
+        }
+      }
+    } catch {}
+    return [];
+  }
+  return options.demoMode ? initialDocuments : [];
 }
 
-export function saveDocuments(docs: UserDocument[]): void {
+export function saveDocuments(docs: UserDocument[], uid?: string | null): void {
+  const cleanUid = uid?.trim() || null;
+  if (!cleanUid) return;
+  const scopedKey = getScopedStorageKey(STORAGE_KEYS.DOCS, cleanUid);
   try {
-    localStorage.setItem(STORAGE_KEYS.DOCS, JSON.stringify(docs));
-  } catch {}
-}
-
-export function loadNotes(): WorkplaceNote[] {
-  try {
-    const migrated = localStorage.getItem(STORAGE_KEYS.NOTES_SPEC_MIGRATED);
-    if (!migrated) {
-      localStorage.setItem(STORAGE_KEYS.NOTES_SPEC_MIGRATED, "true");
-      localStorage.setItem(STORAGE_KEYS.NOTES, JSON.stringify(initialNotes));
-      return initialNotes;
+    const owned = docs.filter((d) => d && d.userId === cleanUid);
+    if (owned.length === 0) {
+      localStorage.removeItem(scopedKey);
+    } else {
+      localStorage.setItem(scopedKey, JSON.stringify(owned));
     }
-    const raw = localStorage.getItem(STORAGE_KEYS.NOTES);
-    if (raw) return JSON.parse(raw);
-  } catch {}
-  return initialNotes;
-}
-
-export function saveNotes(notes: WorkplaceNote[]): void {
-  try {
-    localStorage.setItem(STORAGE_KEYS.NOTES, JSON.stringify(notes));
   } catch {}
 }
 
-export function loadChatHistory(): ChatMessage[] {
+export function loadNotes(
+  uid?: string | null,
+  options: { demoMode?: boolean } = {}
+): WorkplaceNote[] {
+  const cleanUid = uid?.trim() || null;
+  if (cleanUid) {
+    try {
+      const raw = localStorage.getItem(getScopedStorageKey(STORAGE_KEYS.NOTES, cleanUid));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed.filter(
+            (item: WorkplaceNote) => item && typeof item.id === "string" && item.userId === cleanUid
+          );
+        }
+      }
+    } catch {}
+    return [];
+  }
+  return options.demoMode ? initialNotes : [];
+}
+
+export function saveNotes(notes: WorkplaceNote[], uid?: string | null): void {
+  const cleanUid = uid?.trim() || null;
+  if (!cleanUid) return;
+  const scopedKey = getScopedStorageKey(STORAGE_KEYS.NOTES, cleanUid);
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.CHAT);
-    if (raw) return JSON.parse(raw);
+    const owned = notes.filter((n) => n && n.userId === cleanUid);
+    if (owned.length === 0) {
+      localStorage.removeItem(scopedKey);
+    } else {
+      localStorage.setItem(scopedKey, JSON.stringify(owned));
+    }
+  } catch {}
+}
+
+export function loadChatHistory(uid?: string | null): ChatMessage[] {
+  const cleanUid = uid?.trim() || null;
+  if (!cleanUid) return [];
+  try {
+    const raw = localStorage.getItem(getScopedStorageKey(STORAGE_KEYS.CHAT, cleanUid));
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.filter(
+          (item: ChatMessage) => item && typeof item.id === "string" && item.userId === cleanUid
+        );
+      }
+    }
   } catch {}
   return [];
 }
 
-export function saveChatHistory(chat: ChatMessage[]): void {
+export function saveChatHistory(chat: ChatMessage[], uid?: string | null): void {
+  const cleanUid = uid?.trim() || null;
+  if (!cleanUid) return;
+  const scopedKey = getScopedStorageKey(STORAGE_KEYS.CHAT, cleanUid);
   try {
-    localStorage.setItem(STORAGE_KEYS.CHAT, JSON.stringify(chat));
+    const owned = chat.filter((m) => m && m.id !== "msg_init" && m.userId === cleanUid);
+    if (owned.length === 0) {
+      localStorage.removeItem(scopedKey);
+    } else {
+      localStorage.setItem(scopedKey, JSON.stringify(owned));
+    }
   } catch {}
 }
 
-export function loadChatDraft(): string {
+export function loadChatDraft(uid?: string | null): string {
+  const cleanUid = uid?.trim() || null;
+  if (!cleanUid) return "";
   try {
-    return localStorage.getItem(STORAGE_KEYS.CHAT_DRAFT) || "";
+    return localStorage.getItem(getScopedStorageKey(STORAGE_KEYS.CHAT_DRAFT, cleanUid)) || "";
   } catch {
     return "";
   }
 }
 
-export function saveChatDraft(draft: string): void {
+export function saveChatDraft(draft: string, uid?: string | null): void {
+  const cleanUid = uid?.trim() || null;
+  if (!cleanUid) return;
+  const scopedKey = getScopedStorageKey(STORAGE_KEYS.CHAT_DRAFT, cleanUid);
   try {
     if (!draft) {
-      localStorage.removeItem(STORAGE_KEYS.CHAT_DRAFT);
+      localStorage.removeItem(scopedKey);
     } else {
-      localStorage.setItem(STORAGE_KEYS.CHAT_DRAFT, draft);
+      localStorage.setItem(scopedKey, draft);
     }
   } catch {}
 }
 
-export function loadLetterDraft(): SavedLetterDraft | null {
+export function loadLetterDraft(uid?: string | null): SavedLetterDraft | null {
+  const cleanUid = uid?.trim() || null;
+  if (!cleanUid) return null;
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.LETTER_DRAFT);
+    const raw = localStorage.getItem(getScopedStorageKey(STORAGE_KEYS.LETTER_DRAFT, cleanUid));
     if (raw) return JSON.parse(raw);
   } catch {}
   return null;
 }
 
-export function saveLetterDraft(draft: SavedLetterDraft | null): void {
+export function saveLetterDraft(draft: SavedLetterDraft | null, uid?: string | null): void {
+  const cleanUid = uid?.trim() || null;
+  if (!cleanUid) return;
+  const scopedKey = getScopedStorageKey(STORAGE_KEYS.LETTER_DRAFT, cleanUid);
   try {
     if (!draft) {
-      localStorage.removeItem(STORAGE_KEYS.LETTER_DRAFT);
+      localStorage.removeItem(scopedKey);
     } else {
-      localStorage.setItem(STORAGE_KEYS.LETTER_DRAFT, JSON.stringify(draft));
+      localStorage.setItem(scopedKey, JSON.stringify(draft));
     }
   } catch {}
 }
 
-export function loadSentLetters(): SentLetter[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.SENT_LETTERS);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed.map((item: SentLetter) => ensureSentLetterTagged(item));
+export function loadSentLetters(
+  uid?: string | null,
+  options: { demoMode?: boolean } = {}
+): SentLetter[] {
+  const cleanUid = uid?.trim() || null;
+  if (cleanUid) {
+    try {
+      const raw = localStorage.getItem(getScopedStorageKey(STORAGE_KEYS.SENT_LETTERS, cleanUid));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed
+            .filter((item: SentLetter) => item && typeof item.id === "string" && item.userId === cleanUid)
+            .map((item: SentLetter) => ensureSentLetterTagged(item));
+        }
       }
+    } catch {}
+    return [];
+  }
+  return options.demoMode ? initialSentLetters.map((item) => ensureSentLetterTagged(item)) : [];
+}
+
+export function saveSentLetters(letters: SentLetter[], uid?: string | null): void {
+  const cleanUid = uid?.trim() || null;
+  if (!cleanUid) return;
+  const scopedKey = getScopedStorageKey(STORAGE_KEYS.SENT_LETTERS, cleanUid);
+  try {
+    const owned = letters.filter((l) => l && l.userId === cleanUid);
+    if (owned.length === 0) {
+      localStorage.removeItem(scopedKey);
+    } else {
+      localStorage.setItem(scopedKey, JSON.stringify(owned));
     }
   } catch {}
-  return initialSentLetters.map((item) => ensureSentLetterTagged(item));
 }
 
-export function saveSentLetters(letters: SentLetter[]): void {
-  try {
-    localStorage.setItem(STORAGE_KEYS.SENT_LETTERS, JSON.stringify(letters));
-  } catch {}
+export function loadBroadcastMessages(
+  uid?: string | null,
+  options: { demoMode?: boolean } = {}
+): BroadcastMessage[] {
+  const cleanUid = uid?.trim() || null;
+  if (cleanUid) {
+    try {
+      const raw = localStorage.getItem(getScopedStorageKey(STORAGE_KEYS.MESSAGES, cleanUid));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed.filter(
+            (item: BroadcastMessage) => item && typeof item.id === "string" && item.userId === cleanUid
+          );
+        }
+      }
+    } catch {}
+    return [];
+  }
+  return options.demoMode ? initialBroadcastMessages : [];
 }
 
-export function loadBroadcastMessages(): BroadcastMessage[] {
+export function saveBroadcastMessages(msgs: BroadcastMessage[], uid?: string | null): void {
+  const cleanUid = uid?.trim() || null;
+  if (!cleanUid) return;
+  const scopedKey = getScopedStorageKey(STORAGE_KEYS.MESSAGES, cleanUid);
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.MESSAGES);
-    if (raw) return JSON.parse(raw);
-  } catch {}
-  return initialBroadcastMessages;
-}
-
-export function saveBroadcastMessages(msgs: BroadcastMessage[]): void {
-  try {
-    localStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(msgs));
+    const owned = msgs.filter((m) => m && m.userId === cleanUid);
+    if (owned.length === 0) {
+      localStorage.removeItem(scopedKey);
+    } else {
+      localStorage.setItem(scopedKey, JSON.stringify(owned));
+    }
   } catch {}
 }
 
@@ -290,14 +552,19 @@ export function buildRecentUnsavedChatEntry(
   existingDateLabel?: string,
   existingTags?: ChatSessionTag[],
   existingIsArchived?: boolean,
-  existingArchivedAt?: string
+  existingArchivedAt?: string,
+  uid?: string | null
 ): RecentUnsavedChat | null {
-  const userMessages = messages.filter((m) => m.role === "user" && m.text.trim().length > 0);
+  const cleanUid = uid?.trim() || undefined;
+  const scopedMessages = cleanUid
+    ? messages.filter((m) => m.id === "msg_init" || m.userId === cleanUid)
+    : messages;
+  const userMessages = scopedMessages.filter((m) => m.role === "user" && m.text.trim().length > 0);
   if (userMessages.length === 0) return null;
 
   const firstUserText = userMessages[0].text.trim();
-  const lastMsg = messages[messages.length - 1];
-  const combined = messages.map((m) => m.text).join(" ").toLowerCase();
+  const lastMsg = scopedMessages[scopedMessages.length - 1];
+  const combined = scopedMessages.map((m) => m.text).join(" ").toLowerCase();
 
   let iconType: UnsavedChatIconType = "general";
   if (/\b(ugod\w*|porozumieni\w*|settlement|section 111a|rekompensat\w*|early conciliation)\b/i.test(combined)) {
@@ -337,28 +604,38 @@ export function buildRecentUnsavedChatEntry(
 
   return {
     id: sessionId,
+    userId: cleanUid,
     title: cleanTitle,
     preview: cleanPreview,
     dateISO,
     dateLabel,
     updatedAtTime,
+    updatedAtMs: Date.now(),
     iconType,
     tags: existingTags !== undefined ? existingTags : getDefaultTagsForIconType(iconType),
     isArchived: Boolean(existingIsArchived),
     archivedAt: existingArchivedAt,
-    messages,
-    messageCount: messages.length,
+    messages: scopedMessages,
+    messageCount: scopedMessages.length,
   };
 }
 
-export function loadRecentUnsavedChats(): RecentUnsavedChat[] {
+export function loadRecentUnsavedChats(uid?: string | null): RecentUnsavedChat[] {
+  const cleanUid = uid?.trim() || null;
+  if (!cleanUid) return [];
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.RECENT_UNSAVED_CHATS);
+    const raw = localStorage.getItem(getScopedStorageKey(STORAGE_KEYS.RECENT_UNSAVED_CHATS, cleanUid));
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
         return parsed
-          .filter((item: RecentUnsavedChat) => item && typeof item.id === "string" && !item.id.startsWith("unsaved_seed_"))
+          .filter(
+            (item: RecentUnsavedChat) =>
+              item &&
+              typeof item.id === "string" &&
+              !item.id.startsWith("unsaved_seed_") &&
+              item.userId === cleanUid
+          )
           .slice(0, MAX_RECENT_UNSAVED_CHATS)
           .map((item: RecentUnsavedChat) => ({
             ...item,
@@ -371,12 +648,19 @@ export function loadRecentUnsavedChats(): RecentUnsavedChat[] {
   return [];
 }
 
-export function saveRecentUnsavedChats(chats: RecentUnsavedChat[]): void {
+export function saveRecentUnsavedChats(chats: RecentUnsavedChat[], uid?: string | null): void {
+  const cleanUid = uid?.trim() || null;
+  if (!cleanUid) return;
+  const scopedKey = getScopedStorageKey(STORAGE_KEYS.RECENT_UNSAVED_CHATS, cleanUid);
   try {
-    localStorage.setItem(
-      STORAGE_KEYS.RECENT_UNSAVED_CHATS,
-      JSON.stringify(chats.slice(0, MAX_RECENT_UNSAVED_CHATS))
-    );
+    const owned = chats
+      .filter((c) => c && c.userId === cleanUid)
+      .slice(0, MAX_RECENT_UNSAVED_CHATS);
+    if (owned.length === 0) {
+      localStorage.removeItem(scopedKey);
+    } else {
+      localStorage.setItem(scopedKey, JSON.stringify(owned));
+    }
   } catch {}
 }
 
@@ -386,8 +670,10 @@ export function saveRecentUnsavedChats(chats: RecentUnsavedChat[]): void {
 export function upsertRecentUnsavedChat(
   currentList: RecentUnsavedChat[],
   sessionId: string,
-  messages: ChatMessage[]
+  messages: ChatMessage[],
+  uid?: string | null
 ): RecentUnsavedChat[] {
+  const cleanUid = uid?.trim() || null;
   const existing = currentList.find((c) => c.id === sessionId);
   const entry = buildRecentUnsavedChatEntry(
     sessionId,
@@ -396,7 +682,8 @@ export function upsertRecentUnsavedChat(
     existing?.dateLabel,
     existing?.tags,
     existing?.isArchived,
-    existing?.archivedAt
+    existing?.archivedAt,
+    cleanUid
   );
   if (!entry) return currentList;
 
@@ -405,63 +692,84 @@ export function upsertRecentUnsavedChat(
   const activeItems = merged.filter((c) => !c.isArchived).slice(0, 10);
   const archivedItems = merged.filter((c) => c.isArchived).slice(0, 20);
   const next = [...activeItems, ...archivedItems].slice(0, MAX_RECENT_UNSAVED_CHATS);
-  saveRecentUnsavedChats(next);
+  if (cleanUid) {
+    saveRecentUnsavedChats(next, cleanUid);
+  }
   return next;
 }
 
-export function loadAdminUsers(): AdminManagedUser[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.ADMIN_USERS);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-    }
-  } catch {}
+export function loadAdminUsers(isAdmin: boolean = false, uid?: string | null): AdminManagedUser[] {
+  if (!isAdmin) return [];
+  const cleanUid = uid?.trim() || null;
+  if (cleanUid) {
+    try {
+      const raw = localStorage.getItem(getScopedStorageKey(STORAGE_KEYS.ADMIN_USERS, cleanUid));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {}
+  }
   return initialAdminUsers;
 }
 
-export function saveAdminUsers(users: AdminManagedUser[]): void {
+export function saveAdminUsers(users: AdminManagedUser[], uid?: string | null, isAdmin: boolean = false): void {
+  const cleanUid = uid?.trim() || null;
+  if (!cleanUid || !isAdmin) return;
   try {
-    localStorage.setItem(STORAGE_KEYS.ADMIN_USERS, JSON.stringify(users));
+    localStorage.setItem(getScopedStorageKey(STORAGE_KEYS.ADMIN_USERS, cleanUid), JSON.stringify(users));
   } catch {}
 }
 
-export function loadPromoCodes(): PromoCodeItem[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.PROMO_CODES);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-    }
-  } catch {}
+export function loadPromoCodes(uid?: string | null): PromoCodeItem[] {
+  const cleanUid = uid?.trim() || null;
+  if (cleanUid) {
+    try {
+      const raw = localStorage.getItem(getScopedStorageKey(STORAGE_KEYS.PROMO_CODES, cleanUid));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {}
+  }
   return initialPromoCodes;
 }
 
-export function savePromoCodes(codes: PromoCodeItem[]): void {
+export function savePromoCodes(codes: PromoCodeItem[], uid?: string | null): void {
+  const cleanUid = uid?.trim() || null;
+  if (!cleanUid) return;
   try {
-    localStorage.setItem(STORAGE_KEYS.PROMO_CODES, JSON.stringify(codes));
+    localStorage.setItem(getScopedStorageKey(STORAGE_KEYS.PROMO_CODES, cleanUid), JSON.stringify(codes));
   } catch {}
 }
 
-export function loadMarketingPopupConfig(): MarketingPopupConfig {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.MARKETING_POPUP);
-    if (raw) {
-      return { ...initialMarketingPopupConfig, ...JSON.parse(raw) };
-    }
-  } catch {}
+export function loadMarketingPopupConfig(uid?: string | null): MarketingPopupConfig {
+  const cleanUid = uid?.trim() || null;
+  if (cleanUid) {
+    try {
+      const raw = localStorage.getItem(getScopedStorageKey(STORAGE_KEYS.MARKETING_POPUP, cleanUid));
+      if (raw) {
+        return { ...initialMarketingPopupConfig, ...JSON.parse(raw) };
+      }
+    } catch {}
+  }
   return initialMarketingPopupConfig;
 }
 
-export function saveMarketingPopupConfig(config: MarketingPopupConfig): void {
+export function saveMarketingPopupConfig(config: MarketingPopupConfig, uid?: string | null): void {
+  const cleanUid = uid?.trim() || null;
+  if (!cleanUid) return;
   try {
-    localStorage.setItem(STORAGE_KEYS.MARKETING_POPUP, JSON.stringify(config));
+    localStorage.setItem(getScopedStorageKey(STORAGE_KEYS.MARKETING_POPUP, cleanUid), JSON.stringify(config));
   } catch {}
 }
 
-export function loadAdminChatDeliveryLogs(): AdminChatDeliveryLog[] {
+export function loadAdminChatDeliveryLogs(isAdmin: boolean = false, uid?: string | null): AdminChatDeliveryLog[] {
+  if (!isAdmin) return [];
+  const cleanUid = uid?.trim() || null;
+  if (!cleanUid) return [];
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.ADMIN_CHAT_LOGS);
+    const raw = localStorage.getItem(getScopedStorageKey(STORAGE_KEYS.ADMIN_CHAT_LOGS, cleanUid));
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) return parsed;
@@ -470,9 +778,11 @@ export function loadAdminChatDeliveryLogs(): AdminChatDeliveryLog[] {
   return [];
 }
 
-export function saveAdminChatDeliveryLogs(logs: AdminChatDeliveryLog[]): void {
+export function saveAdminChatDeliveryLogs(logs: AdminChatDeliveryLog[], uid?: string | null, isAdmin: boolean = false): void {
+  const cleanUid = uid?.trim() || null;
+  if (!cleanUid || !isAdmin) return;
   try {
-    localStorage.setItem(STORAGE_KEYS.ADMIN_CHAT_LOGS, JSON.stringify(logs));
+    localStorage.setItem(getScopedStorageKey(STORAGE_KEYS.ADMIN_CHAT_LOGS, cleanUid), JSON.stringify(logs));
   } catch {}
 }
 
@@ -483,20 +793,25 @@ export const defaultVoiceConfig: ElonVoiceConfig = {
   autoReadAloud: true,
 };
 
-export function loadVoiceConfig(): ElonVoiceConfig {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.VOICE_CONFIG);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      return { ...defaultVoiceConfig, ...parsed };
-    }
-  } catch {}
+export function loadVoiceConfig(uid?: string | null): ElonVoiceConfig {
+  const cleanUid = uid?.trim() || null;
+  if (cleanUid) {
+    try {
+      const raw = localStorage.getItem(getScopedStorageKey(STORAGE_KEYS.VOICE_CONFIG, cleanUid));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return { ...defaultVoiceConfig, ...parsed };
+      }
+    } catch {}
+  }
   return defaultVoiceConfig;
 }
 
-export function saveVoiceConfig(config: ElonVoiceConfig): void {
+export function saveVoiceConfig(config: ElonVoiceConfig, uid?: string | null): void {
+  const cleanUid = uid?.trim() || null;
+  if (!cleanUid) return;
   try {
-    localStorage.setItem(STORAGE_KEYS.VOICE_CONFIG, JSON.stringify(config));
+    localStorage.setItem(getScopedStorageKey(STORAGE_KEYS.VOICE_CONFIG, cleanUid), JSON.stringify(config));
   } catch {}
 }
 
@@ -515,30 +830,13 @@ export function saveThemeMode(mode: ThemeMode): void {
 }
 
 export function resetAllData(): void {
+  resetLocalSession(null);
   try {
-    Object.values(STORAGE_KEYS).forEach((key) => localStorage.removeItem(key));
+    localStorage.removeItem(STORAGE_KEYS.LOCALE);
+    localStorage.removeItem(STORAGE_KEYS.THEME);
   } catch {}
 }
 
 export function clearUserSessionOnLogout(): void {
-  try {
-    const keysToRemove = [
-      STORAGE_KEYS.USER,
-      STORAGE_KEYS.CASES,
-      STORAGE_KEYS.DOCS,
-      STORAGE_KEYS.NOTES,
-      STORAGE_KEYS.CHAT,
-      STORAGE_KEYS.SENT_LETTERS,
-      STORAGE_KEYS.MESSAGES,
-      STORAGE_KEYS.CHAT_DRAFT,
-      STORAGE_KEYS.LETTER_DRAFT,
-      STORAGE_KEYS.RECENT_UNSAVED_CHATS,
-      STORAGE_KEYS.ADMIN_CHAT_LOGS,
-      "ask_elon_case_box_docs_v1",
-      "ask_elon_manual_case_docs_v1",
-      "ask_elon_offline_settings",
-      "ask_elon_pending_sync_actions",
-    ];
-    keysToRemove.forEach((key) => localStorage.removeItem(key));
-  } catch {}
+  resetLocalSession(null);
 }

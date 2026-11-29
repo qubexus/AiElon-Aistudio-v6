@@ -6,7 +6,9 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // Reusable hardened primitives
+    // =========================================================================
+    // Consolidated Hardened Primitives
+    // =========================================================================
     function isSignedIn() {
       return request.auth != null;
     }
@@ -23,11 +25,14 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    function isAdmin() {
-      return isVerifiedUser() && (
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        request.auth.token.email == 'jocobisun@gmail.com'
-      );
+    // Consolidated database-layer ownership guard for reads & queries (zero get() calls)
+    function isResourceOwner() {
+      return isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    // Consolidated database-layer ownership guard for verified writes & deletes
+    function isVerifiedResourceOwner() {
+      return isVerifiedUser() && resource.data.userId == request.auth.uid;
     }
 
     function incoming() {
@@ -38,7 +43,22 @@ service cloud.firestore {
       return resource.data;
     }
 
-    // Validation blueprint synchronized verbatim with firebase-blueprint.json (UserAccount)
+    function preservesOwnerAndId() {
+      return incoming().userId == existing().userId && incoming().id == existing().id;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'jocobisun@gmail.com'
+      );
+    }
+
+    // =========================================================================
+    // Validation Blueprints (Schema + Identity Integrity + Array Guards)
+    // =========================================================================
+
+    // Validation blueprint: UserAccount (/users/{userId})
     function isValidUserAccount(data, userId) {
       return data.keys().hasAll([
         'uid',
@@ -64,10 +84,7 @@ service cloud.firestore {
         'updatedAt',
         'lastLoginAt'
       ]) &&
-      data.uid is string &&
-      data.uid.size() >= 1 &&
-      data.uid.size() <= 128 &&
-      data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
+      isValidId(data.uid) &&
       data.uid == userId &&
       data.email is string &&
       data.email.size() >= 3 &&
@@ -88,6 +105,297 @@ service cloud.firestore {
       data.lastLoginAt is timestamp;
     }
 
+    // Validation blueprint: UserWorkspaceProfile (/userProfiles/{profileId})
+    function isValidUserWorkspaceProfile(data, profileId) {
+      return data.keys().hasAll(['userId', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'userId',
+          'fullName',
+          'email',
+          'phone',
+          'homeAddress',
+          'employerName',
+          'companyNumber',
+          'employerAddress',
+          'jobTitle',
+          'startDate',
+          'hourlyRate',
+          'hoursPerWeek',
+          'contractType',
+          'industry',
+          'city',
+          'updatedAt'
+        ]) &&
+        isValidId(data.userId) &&
+        data.userId == profileId &&
+        data.userId == request.auth.uid &&
+        data.updatedAt is string &&
+        data.updatedAt.size() <= 40 &&
+        (!('fullName' in data) || (data.fullName is string && data.fullName.size() <= 160)) &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 254)) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 60)) &&
+        (!('homeAddress' in data) || (data.homeAddress is string && data.homeAddress.size() <= 300)) &&
+        (!('employerName' in data) || (data.employerName is string && data.employerName.size() <= 200)) &&
+        (!('companyNumber' in data) || (data.companyNumber is string && data.companyNumber.size() <= 40)) &&
+        (!('employerAddress' in data) || (data.employerAddress is string && data.employerAddress.size() <= 300)) &&
+        (!('jobTitle' in data) || (data.jobTitle is string && data.jobTitle.size() <= 160)) &&
+        (!('startDate' in data) || (data.startDate is string && data.startDate.size() <= 40)) &&
+        (!('hourlyRate' in data) || (data.hourlyRate is number && data.hourlyRate >= 0 && data.hourlyRate <= 10000)) &&
+        (!('hoursPerWeek' in data) || (data.hoursPerWeek is number && data.hoursPerWeek >= 0 && data.hoursPerWeek <= 168)) &&
+        (!('contractType' in data) || (data.contractType is string && data.contractType in ['permanent', 'zero_hours', 'agency', 'fixed_term'])) &&
+        (!('industry' in data) || (data.industry is string && data.industry.size() <= 160)) &&
+        (!('city' in data) || (data.city is string && data.city.size() <= 120));
+    }
+
+    // Validation blueprint: WorkplaceCaseRecord (/cases/{caseId})
+    function isValidWorkplaceCase(data) {
+      return data.keys().hasAll([
+        'id',
+        'userId',
+        'title',
+        'description',
+        'sector',
+        'employer',
+        'status',
+        'priority',
+        'createdAt',
+        'updatedAt',
+        'notes'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'userId',
+        'title',
+        'description',
+        'sector',
+        'employer',
+        'status',
+        'priority',
+        'createdAt',
+        'updatedAt',
+        'deadlineDate',
+        'deadlineLabel',
+        'notes',
+        'pinnedItems'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.userId) &&
+      data.userId == request.auth.uid &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+      data.description is string && data.description.size() <= 8000 &&
+      data.sector is string && data.sector.size() <= 120 &&
+      data.employer is string && data.employer.size() <= 200 &&
+      data.status is string && data.status in ['open', 'resolved'] &&
+      data.priority is string && data.priority in ['low', 'medium', 'high'] &&
+      data.createdAt is string && data.createdAt.size() <= 40 &&
+      data.updatedAt is string && data.updatedAt.size() <= 40 &&
+      (!('deadlineDate' in data) || (data.deadlineDate is string && data.deadlineDate.size() <= 40)) &&
+      (!('deadlineLabel' in data) || (data.deadlineLabel is string && data.deadlineLabel.size() <= 160)) &&
+      data.notes is list && data.notes.size() <= 100 && (data.notes.size() == 0 || data.notes[0] is map) &&
+      (!('pinnedItems' in data) || (data.pinnedItems is list && data.pinnedItems.size() <= 100 && (data.pinnedItems.size() == 0 || data.pinnedItems[0] is map)));
+    }
+
+    // Validation blueprint: UserDocumentRecord (/documents/{docId})
+    function isValidUserDocument(data) {
+      return data.keys().hasAll([
+        'id',
+        'userId',
+        'name',
+        'type',
+        'uploadDate',
+        'fileSize'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'userId',
+        'name',
+        'type',
+        'categoryTag',
+        'uploadSource',
+        'mimeType',
+        'previewDataUrl',
+        'detectionMeta',
+        'uploadDate',
+        'fileSize',
+        'auditResult'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.userId) &&
+      data.userId == request.auth.uid &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 260 &&
+      data.type is string && data.type in ['payslip', 'contract', 'hr_letter', 'other'] &&
+      (!('categoryTag' in data) || (data.categoryTag is string && data.categoryTag.size() <= 80)) &&
+      (!('uploadSource' in data) || (data.uploadSource is string && data.uploadSource in ['camera', 'system', 'sample'])) &&
+      (!('mimeType' in data) || (data.mimeType is string && data.mimeType.size() <= 120)) &&
+      (!('previewDataUrl' in data) || (data.previewDataUrl is string && data.previewDataUrl.size() <= 400000)) &&
+      (!('detectionMeta' in data) || data.detectionMeta is map) &&
+      data.uploadDate is string && data.uploadDate.size() <= 40 &&
+      data.fileSize is string && data.fileSize.size() <= 40 &&
+      (!('auditResult' in data) || data.auditResult is map);
+    }
+
+    // Validation blueprint: WorkplaceNoteRecord (/notes/{noteId})
+    function isValidWorkplaceNote(data) {
+      return data.keys().hasAll([
+        'id',
+        'userId',
+        'title',
+        'date',
+        'description',
+        'category'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'userId',
+        'title',
+        'date',
+        'description',
+        'category'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.userId) &&
+      data.userId == request.auth.uid &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+      data.date is string && data.date.size() <= 40 &&
+      data.description is string && data.description.size() <= 8000 &&
+      data.category is string && data.category.size() <= 100;
+    }
+
+    // Validation blueprint: SentLetterRecord (/sentLetters/{letterId})
+    function isValidSentLetter(data) {
+      return data.keys().hasAll([
+        'id',
+        'userId',
+        'templateId',
+        'title',
+        'recipient',
+        'date',
+        'content'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'userId',
+        'templateId',
+        'title',
+        'titlePl',
+        'categoryLabelPl',
+        'caseSummaryPl',
+        'recipient',
+        'date',
+        'content',
+        'primaryTag',
+        'tags',
+        'statutoryReference'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.userId) &&
+      data.userId == request.auth.uid &&
+      data.templateId is string && data.templateId.size() <= 120 &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 240 &&
+      (!('titlePl' in data) || (data.titlePl is string && data.titlePl.size() <= 240)) &&
+      (!('categoryLabelPl' in data) || (data.categoryLabelPl is string && data.categoryLabelPl.size() <= 120)) &&
+      (!('caseSummaryPl' in data) || (data.caseSummaryPl is string && data.caseSummaryPl.size() <= 1000)) &&
+      data.recipient is string && data.recipient.size() <= 240 &&
+      data.date is string && data.date.size() <= 40 &&
+      data.content is string && data.content.size() <= 30000 &&
+      (!('primaryTag' in data) || (data.primaryTag is string && data.primaryTag.size() <= 60)) &&
+      (!('tags' in data) || (data.tags is list && data.tags.size() <= 20 && (data.tags.size() == 0 || data.tags[0] is string))) &&
+      (!('statutoryReference' in data) || (data.statutoryReference is string && data.statutoryReference.size() <= 200));
+    }
+
+    // Validation blueprint: ChatMessageRecord (/chatMessages/{messageId})
+    function isValidChatMessage(data) {
+      return data.keys().hasAll([
+        'id',
+        'userId',
+        'role',
+        'text',
+        'timestamp',
+        'createdAtMs'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'userId',
+        'role',
+        'text',
+        'timestamp',
+        'createdAtMs',
+        'threadId',
+        'status',
+        'isSystemBroadcast',
+        'systemMessageType',
+        'senderLabel',
+        'flaggedAsIncorrect',
+        'pinnedToCaseId'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.userId) &&
+      data.userId == request.auth.uid &&
+      data.role is string && data.role in ['user', 'assistant'] &&
+      data.text is string && data.text.size() <= 40000 &&
+      data.timestamp is string && data.timestamp.size() <= 40 &&
+      data.createdAtMs is number && data.createdAtMs >= 0 &&
+      (!('threadId' in data) || (data.threadId is string && data.threadId.size() <= 128)) &&
+      (!('status' in data) || (data.status is string && data.status in ['sent', 'queued', 'sending'])) &&
+      (!('isSystemBroadcast' in data) || data.isSystemBroadcast is bool) &&
+      (!('systemMessageType' in data) || (data.systemMessageType is string && data.systemMessageType in ['broadcast', 'direct'])) &&
+      (!('senderLabel' in data) || (data.senderLabel is string && data.senderLabel.size() <= 200)) &&
+      (!('flaggedAsIncorrect' in data) || data.flaggedAsIncorrect is bool) &&
+      (!('pinnedToCaseId' in data) || (data.pinnedToCaseId is string && data.pinnedToCaseId.size() <= 128));
+    }
+
+    // Validation blueprint: ChatSessionRecord (/chatSessions/{sessionId})
+    function isValidChatSession(data) {
+      return data.keys().hasAll([
+        'id',
+        'userId',
+        'title',
+        'preview',
+        'dateISO',
+        'dateLabel',
+        'updatedAtTime',
+        'updatedAtMs',
+        'iconType',
+        'messages',
+        'messageCount'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'userId',
+        'title',
+        'preview',
+        'dateISO',
+        'dateLabel',
+        'updatedAtTime',
+        'updatedAtMs',
+        'iconType',
+        'tags',
+        'isArchived',
+        'archivedAt',
+        'messages',
+        'messageCount'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.userId) &&
+      data.userId == request.auth.uid &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+      data.preview is string && data.preview.size() <= 400 &&
+      data.dateISO is string && data.dateISO.size() <= 20 &&
+      data.dateLabel is string && data.dateLabel.size() <= 40 &&
+      data.updatedAtTime is string && data.updatedAtTime.size() <= 40 &&
+      data.updatedAtMs is number && data.updatedAtMs >= 0 &&
+      data.iconType is string && data.iconType in ['wages', 'grievance', 'sick_pay', 'dismissal', 'contract', 'settlement', 'data', 'general'] &&
+      (!('tags' in data) || (data.tags is list && data.tags.size() <= 20 && (data.tags.size() == 0 || data.tags[0] is string))) &&
+      (!('isArchived' in data) || data.isArchived is bool) &&
+      (!('archivedAt' in data) || (data.archivedAt is string && data.archivedAt.size() <= 40)) &&
+      data.messages is list && data.messages.size() <= 200 && (data.messages.size() == 0 || data.messages[0] is map) &&
+      data.messageCount is number && data.messageCount >= 0 && data.messageCount <= 200;
+    }
+
+    // =========================================================================
+    // Collection Rules — Strictly Enforcing request.auth.uid Ownership
+    // =========================================================================
+
     // Private User Account Profiles (PII protected: owner-only get, no list)
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -98,21 +406,20 @@ service cloud.firestore {
         isOwner(userId) &&
         isValidUserAccount(incoming(), userId) &&
         incoming().uid == request.auth.uid &&
-        incoming().role == 'user' &&
+        (incoming().role == 'user' || (incoming().role == 'admin' && isAdmin())) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         incoming().lastLoginAt == request.time;
 
-      allow update: if isValidUserAccount(incoming(), userId) &&
-        isVerifiedUser() &&
+      allow update: if isVerifiedUser() &&
         isValidId(userId) &&
+        isValidUserAccount(incoming(), userId) &&
         incoming().uid == existing().uid &&
         incoming().provider == existing().provider &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (incoming().lastLoginAt == request.time || incoming().lastLoginAt == existing().lastLoginAt) &&
         (
-          // Action 1: Owner updates profile details & terms acceptance (cannot escalate role)
           (
             isOwner(userId) &&
             incoming().uid == request.auth.uid &&
@@ -127,7 +434,6 @@ service cloud.firestore {
               'lastLoginAt'
             ])
           ) ||
-          // Action 2: Owner records login timestamp sync
           (
             isOwner(userId) &&
             incoming().uid == request.auth.uid &&
@@ -138,7 +444,6 @@ service cloud.firestore {
               'updatedAt'
             ])
           ) ||
-          // Admin override escape hatch
           (
             isAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -155,6 +460,213 @@ service cloud.firestore {
         );
 
       allow delete: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+    }
+
+    // Per-user workplace profile details (strictly owner-only; allows checking own non-existent profile)
+    match /userProfiles/{profileId} {
+      allow get: if isSignedIn() && isValidId(profileId) && isOwner(profileId) && (resource == null || resource.data.userId == request.auth.uid);
+      allow list: if false;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(profileId) &&
+        isOwner(profileId) &&
+        isValidUserWorkspaceProfile(incoming(), profileId);
+
+      allow update: if isVerifiedResourceOwner() &&
+        isValidId(profileId) &&
+        isOwner(profileId) &&
+        isValidUserWorkspaceProfile(incoming(), profileId) &&
+        incoming().userId == existing().userId &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName',
+          'email',
+          'phone',
+          'homeAddress',
+          'employerName',
+          'companyNumber',
+          'employerAddress',
+          'jobTitle',
+          'startDate',
+          'hourlyRate',
+          'hoursPerWeek',
+          'contractType',
+          'industry',
+          'city',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedResourceOwner() && isValidId(profileId) && isOwner(profileId);
+    }
+
+    // User-owned Cases — request.auth.uid == resource.data.userId enforced on every read/write
+    match /cases/{caseId} {
+      allow get: if isSignedIn() && isValidId(caseId) && isResourceOwner();
+      allow list: if isResourceOwner();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(caseId) &&
+        isValidWorkplaceCase(incoming());
+
+      allow update: if isVerifiedResourceOwner() &&
+        isValidId(caseId) &&
+        isValidWorkplaceCase(incoming()) &&
+        preservesOwnerAndId() &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'description',
+          'sector',
+          'employer',
+          'status',
+          'priority',
+          'updatedAt',
+          'deadlineDate',
+          'deadlineLabel',
+          'notes',
+          'pinnedItems'
+        ]);
+
+      allow delete: if isVerifiedResourceOwner() && isValidId(caseId);
+    }
+
+    // User-owned Documents — request.auth.uid == resource.data.userId enforced on every read/write
+    match /documents/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && isResourceOwner();
+      allow list: if isResourceOwner();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(docId) &&
+        isValidUserDocument(incoming());
+
+      allow update: if isVerifiedResourceOwner() &&
+        isValidId(docId) &&
+        isValidUserDocument(incoming()) &&
+        preservesOwnerAndId() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'type',
+          'categoryTag',
+          'uploadSource',
+          'mimeType',
+          'previewDataUrl',
+          'detectionMeta',
+          'uploadDate',
+          'fileSize',
+          'auditResult'
+        ]);
+
+      allow delete: if isVerifiedResourceOwner() && isValidId(docId);
+    }
+
+    // User-owned Workplace Notes — request.auth.uid == resource.data.userId enforced on every read/write
+    match /notes/{noteId} {
+      allow get: if isSignedIn() && isValidId(noteId) && isResourceOwner();
+      allow list: if isResourceOwner();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(noteId) &&
+        isValidWorkplaceNote(incoming());
+
+      allow update: if isVerifiedResourceOwner() &&
+        isValidId(noteId) &&
+        isValidWorkplaceNote(incoming()) &&
+        preservesOwnerAndId() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'date',
+          'description',
+          'category'
+        ]);
+
+      allow delete: if isVerifiedResourceOwner() && isValidId(noteId);
+    }
+
+    // User-owned Sent Letters — request.auth.uid == resource.data.userId enforced on every read/write
+    match /sentLetters/{letterId} {
+      allow get: if isSignedIn() && isValidId(letterId) && isResourceOwner();
+      allow list: if isResourceOwner();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(letterId) &&
+        isValidSentLetter(incoming());
+
+      allow update: if isVerifiedResourceOwner() &&
+        isValidId(letterId) &&
+        isValidSentLetter(incoming()) &&
+        preservesOwnerAndId() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'templateId',
+          'title',
+          'titlePl',
+          'categoryLabelPl',
+          'caseSummaryPl',
+          'recipient',
+          'date',
+          'content',
+          'primaryTag',
+          'tags',
+          'statutoryReference'
+        ]);
+
+      allow delete: if isVerifiedResourceOwner() && isValidId(letterId);
+    }
+
+    // User-owned Chat Messages — request.auth.uid == resource.data.userId enforced on every read/write
+    match /chatMessages/{messageId} {
+      allow get: if isSignedIn() && isValidId(messageId) && isResourceOwner();
+      allow list: if isResourceOwner();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(messageId) &&
+        isValidChatMessage(incoming());
+
+      allow update: if isVerifiedResourceOwner() &&
+        isValidId(messageId) &&
+        isValidChatMessage(incoming()) &&
+        preservesOwnerAndId() &&
+        incoming().role == existing().role &&
+        incoming().createdAtMs == existing().createdAtMs &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'text',
+          'timestamp',
+          'threadId',
+          'status',
+          'flaggedAsIncorrect',
+          'pinnedToCaseId'
+        ]);
+
+      allow delete: if isVerifiedResourceOwner() && isValidId(messageId);
+    }
+
+    // User-owned Chat Sessions — request.auth.uid == resource.data.userId enforced on every read/write
+    match /chatSessions/{sessionId} {
+      allow get: if isSignedIn() && isValidId(sessionId) && isResourceOwner();
+      allow list: if isResourceOwner();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(sessionId) &&
+        isValidChatSession(incoming());
+
+      allow update: if isVerifiedResourceOwner() &&
+        isValidId(sessionId) &&
+        isValidChatSession(incoming()) &&
+        preservesOwnerAndId() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'preview',
+          'dateISO',
+          'dateLabel',
+          'updatedAtTime',
+          'updatedAtMs',
+          'iconType',
+          'tags',
+          'isArchived',
+          'archivedAt',
+          'messages',
+          'messageCount'
+        ]);
+
+      allow delete: if isVerifiedResourceOwner() && isValidId(sessionId);
     }
   }
 }

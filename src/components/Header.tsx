@@ -15,6 +15,7 @@ import {
   UserCheck,
   Check,
   LogOut,
+  ShieldCheck,
 } from "lucide-react";
 import { Locale } from "../types";
 import { Tooltip } from "./Tooltip";
@@ -77,6 +78,7 @@ export const Header: React.FC = () => {
     chatDraft,
     user,
     setIsRegisterModalOpen,
+    setIsAdminModalOpen,
     t,
   } = useApp();
   const { firebaseUser, signOutGoogle } = useAuth();
@@ -597,6 +599,20 @@ export const Header: React.FC = () => {
                         : "Google Account"}
                     </span>
                   </button>
+                  {user.role === "admin" && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setIsAccountMenuOpen(false);
+                        setIsAdminModalOpen(true);
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-500/10 transition-colors cursor-pointer"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                      <span>{t("adminPanelBtn")}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     role="menuitem"

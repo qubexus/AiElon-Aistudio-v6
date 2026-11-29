@@ -77,14 +77,184 @@
         "updatedAt",
         "lastLoginAt"
       ]
+    },
+    "UserWorkspaceProfile": {
+      "title": "UserWorkspaceProfile",
+      "description": "User-owned employment and contact details used for formal UK letters and case preparation.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fullName": { "type": "string", "maxLength": 160 },
+        "email": { "type": "string", "maxLength": 254 },
+        "phone": { "type": "string", "maxLength": 60 },
+        "homeAddress": { "type": "string", "maxLength": 300 },
+        "employerName": { "type": "string", "maxLength": 200 },
+        "companyNumber": { "type": "string", "maxLength": 40 },
+        "employerAddress": { "type": "string", "maxLength": 300 },
+        "jobTitle": { "type": "string", "maxLength": 160 },
+        "startDate": { "type": "string", "maxLength": 40 },
+        "hourlyRate": { "type": "number" },
+        "hoursPerWeek": { "type": "number" },
+        "contractType": { "type": "string", "enum": ["permanent", "zero_hours", "agency", "fixed_term"] },
+        "industry": { "type": "string", "maxLength": 160 },
+        "city": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["userId", "updatedAt"]
+    },
+    "WorkplaceCaseRecord": {
+      "title": "WorkplaceCaseRecord",
+      "description": "User-owned workplace dispute case record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 8000 },
+        "sector": { "type": "string", "maxLength": 120 },
+        "employer": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["open", "resolved"] },
+        "priority": { "type": "string", "enum": ["low", "medium", "high"] },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 },
+        "deadlineDate": { "type": "string", "maxLength": 40 },
+        "deadlineLabel": { "type": "string", "maxLength": 160 },
+        "notes": { "type": "array" },
+        "pinnedItems": { "type": "array" }
+      },
+      "required": ["id", "userId", "title", "description", "sector", "employer", "status", "priority", "createdAt", "updatedAt", "notes"]
+    },
+    "UserDocumentRecord": {
+      "title": "UserDocumentRecord",
+      "description": "User-owned uploaded workplace document metadata and audit result.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "type": { "type": "string", "enum": ["payslip", "contract", "hr_letter", "other"] },
+        "categoryTag": { "type": "string", "maxLength": 80 },
+        "uploadSource": { "type": "string", "enum": ["camera", "system", "sample"] },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "previewDataUrl": { "type": "string", "maxLength": 400000 },
+        "detectionMeta": { "type": "object" },
+        "uploadDate": { "type": "string", "maxLength": 40 },
+        "fileSize": { "type": "string", "maxLength": 40 },
+        "auditResult": { "type": "object" }
+      },
+      "required": ["id", "userId", "name", "type", "uploadDate", "fileSize"]
+    },
+    "WorkplaceNoteRecord": {
+      "title": "WorkplaceNoteRecord",
+      "description": "User-owned workplace incident or evidence note.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "date": { "type": "string", "maxLength": 40 },
+        "description": { "type": "string", "maxLength": 8000 },
+        "category": { "type": "string", "maxLength": 100 }
+      },
+      "required": ["id", "userId", "title", "date", "description", "category"]
+    },
+    "SentLetterRecord": {
+      "title": "SentLetterRecord",
+      "description": "User-owned generated or sent UK statutory letter.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "templateId": { "type": "string", "maxLength": 120 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "titlePl": { "type": "string", "maxLength": 240 },
+        "categoryLabelPl": { "type": "string", "maxLength": 120 },
+        "caseSummaryPl": { "type": "string", "maxLength": 1000 },
+        "recipient": { "type": "string", "maxLength": 240 },
+        "date": { "type": "string", "maxLength": 40 },
+        "content": { "type": "string", "maxLength": 30000 },
+        "primaryTag": { "type": "string", "maxLength": 60 },
+        "tags": { "type": "array" },
+        "statutoryReference": { "type": "string", "maxLength": 200 }
+      },
+      "required": ["id", "userId", "templateId", "title", "recipient", "date", "content"]
+    },
+    "ChatMessageRecord": {
+      "title": "ChatMessageRecord",
+      "description": "User-owned chat message in the Ask Elon assistant conversation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "text": { "type": "string", "maxLength": 40000 },
+        "timestamp": { "type": "string", "maxLength": 40 },
+        "createdAtMs": { "type": "number" },
+        "threadId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["sent", "queued", "sending"] },
+        "isSystemBroadcast": { "type": "boolean" },
+        "systemMessageType": { "type": "string", "enum": ["broadcast", "direct"] },
+        "senderLabel": { "type": "string", "maxLength": 200 },
+        "flaggedAsIncorrect": { "type": "boolean" },
+        "pinnedToCaseId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "userId", "role", "text", "timestamp", "createdAtMs"]
+    },
+    "ChatSessionRecord": {
+      "title": "ChatSessionRecord",
+      "description": "User-owned recent or archived unsaved chat conversation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "preview": { "type": "string", "maxLength": 400 },
+        "dateISO": { "type": "string", "maxLength": 20 },
+        "dateLabel": { "type": "string", "maxLength": 40 },
+        "updatedAtTime": { "type": "string", "maxLength": 40 },
+        "updatedAtMs": { "type": "number" },
+        "iconType": { "type": "string", "enum": ["wages", "grievance", "sick_pay", "dismissal", "contract", "settlement", "data", "general"] },
+        "tags": { "type": "array" },
+        "isArchived": { "type": "boolean" },
+        "archivedAt": { "type": "string", "maxLength": 40 },
+        "messages": { "type": "array" },
+        "messageCount": { "type": "number" }
+      },
+      "required": ["id", "userId", "title", "preview", "dateISO", "dateLabel", "updatedAtTime", "updatedAtMs", "iconType", "messages", "messageCount"]
     }
   },
   "firestore": {
     "/users/{userId}": {
-      "schema": {
-        "$ref": "#/entities/UserAccount"
-      },
+      "schema": { "$ref": "#/entities/UserAccount" },
       "description": "Private authenticated user account profiles containing PII (email, displayName), strictly isolated to the document owner or verified admin."
+    },
+    "/userProfiles/{profileId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceProfile" },
+      "description": "User-owned workplace profile settings isolated strictly by userId == request.auth.uid."
+    },
+    "/cases/{caseId}": {
+      "schema": { "$ref": "#/entities/WorkplaceCaseRecord" },
+      "description": "User-owned workplace cases isolated strictly by userId == request.auth.uid."
+    },
+    "/documents/{docId}": {
+      "schema": { "$ref": "#/entities/UserDocumentRecord" },
+      "description": "User-owned uploaded workplace documents isolated strictly by userId == request.auth.uid."
+    },
+    "/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/WorkplaceNoteRecord" },
+      "description": "User-owned workplace evidence notes isolated strictly by userId == request.auth.uid."
+    },
+    "/sentLetters/{letterId}": {
+      "schema": { "$ref": "#/entities/SentLetterRecord" },
+      "description": "User-owned generated/sent statutory letters isolated strictly by userId == request.auth.uid."
+    },
+    "/chatMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessageRecord" },
+      "description": "User-owned chat messages isolated strictly by userId == request.auth.uid."
+    },
+    "/chatSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ChatSessionRecord" },
+      "description": "User-owned recent/archived chat conversations isolated strictly by userId == request.auth.uid."
     }
   }
 }

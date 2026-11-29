@@ -1048,7 +1048,9 @@ export const ChatTab: React.FC = () => {
   const contextPreviewRef = useRef<HTMLDivElement | null>(null);
   const [allowDocLibraryContext, setAllowDocLibraryContext] = useState<boolean>(() => {
     try {
-      const saved = localStorage.getItem("ask_elon_ai_doc_access");
+      const uid = localStorage.getItem("ask_elon_current_uid")?.trim();
+      if (!uid) return true;
+      const saved = localStorage.getItem(`ask_elon_${uid}_ai_doc_access`);
       return saved !== "false";
     } catch {
       return true;
@@ -1235,7 +1237,10 @@ export const ChatTab: React.FC = () => {
     setAllowDocLibraryContext((prev) => {
       const next = !prev;
       try {
-        localStorage.setItem("ask_elon_ai_doc_access", String(next));
+        const uid = localStorage.getItem("ask_elon_current_uid")?.trim();
+        if (uid) {
+          localStorage.setItem(`ask_elon_${uid}_ai_doc_access`, String(next));
+        }
       } catch {
         // ignore storage errors
       }

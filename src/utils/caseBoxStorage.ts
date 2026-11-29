@@ -175,9 +175,21 @@ export function buildDefaultBoxItemsForCase(
   return items;
 }
 
-export function readAllStoredBoxDocs(): CaseBoxDocumentItem[] {
+function resolveCaseBoxStorageKey(uid?: string | null): string | null {
   try {
-    const raw = localStorage.getItem(CASE_BOX_DOCS_STORAGE_KEY);
+    const resolvedUid = uid?.trim() || localStorage.getItem("ask_elon_current_uid")?.trim() || null;
+    if (!resolvedUid) return null;
+    return `ask_elon_${resolvedUid}_case_box_docs_v1`;
+  } catch {
+    return null;
+  }
+}
+
+export function readAllStoredBoxDocs(uid?: string | null): CaseBoxDocumentItem[] {
+  try {
+    const key = resolveCaseBoxStorageKey(uid);
+    if (!key) return [];
+    const raw = localStorage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -186,9 +198,15 @@ export function readAllStoredBoxDocs(): CaseBoxDocumentItem[] {
   }
 }
 
-export function writeAllStoredBoxDocs(items: CaseBoxDocumentItem[]): void {
+export function writeAllStoredBoxDocs(items: CaseBoxDocumentItem[], uid?: string | null): void {
   try {
-    localStorage.setItem(CASE_BOX_DOCS_STORAGE_KEY, JSON.stringify(items));
+    const key = resolveCaseBoxStorageKey(uid);
+    if (!key) return;
+    if (items.length === 0) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, JSON.stringify(items));
+    }
     window.dispatchEvent(new CustomEvent(CASE_BOX_DOCS_UPDATED_EVENT));
   } catch {
     // ignore storage errors
@@ -198,9 +216,13 @@ export function writeAllStoredBoxDocs(items: CaseBoxDocumentItem[]): void {
 export function getOrSeedBoxDocsForCases(
   casesList: WorkplaceCase[],
   documents: UserDocument[],
-  sentLetters: SentLetter[]
+  sentLetters: SentLetter[],
+  uid?: string | null
 ): CaseBoxDocumentItem[] {
-  const existing = readAllStoredBoxDocs();
+  const existing = readAllStoredBoxDocs(uid);
+  if (casesList.length === 0) {
+    return existing;
+  }
   let next = existing;
   let changed = false;
 
@@ -214,9 +236,12 @@ export function getOrSeedBoxDocsForCases(
     }
   }
 
-  if (changed) {
+  if (changed && next.length > 0) {
     try {
-      localStorage.setItem(CASE_BOX_DOCS_STORAGE_KEY, JSON.stringify(next));
+      const key = resolveCaseBoxStorageKey(uid);
+      if (key) {
+        localStorage.setItem(key, JSON.stringify(next));
+      }
     } catch {
       // ignore
     }

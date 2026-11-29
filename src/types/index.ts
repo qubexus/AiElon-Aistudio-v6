@@ -79,6 +79,7 @@ export interface CasePinnedItem {
 
 export interface WorkplaceCase {
   id: string;
+  userId?: string;
   title: string;
   description: string;
   sector: string;
@@ -128,6 +129,7 @@ export type SentLetterCategoryTag =
 
 export interface SentLetter {
   id: string;
+  userId?: string;
   templateId: string;
   title: string;
   titlePl?: string;
@@ -191,9 +193,11 @@ export interface SavedLetterDraft {
 
 export interface ChatMessage {
   id: string;
+  userId?: string;
   role: "user" | "assistant";
   text: string;
   timestamp: string;
+  createdAtMs?: number;
   threadId?: string;
   status?: "sent" | "queued" | "sending";
   isSystemBroadcast?: boolean;
@@ -224,11 +228,13 @@ export type ChatSessionTag =
 
 export interface RecentUnsavedChat {
   id: string;
+  userId?: string;
   title: string;
   preview: string;
   dateISO: string; // YYYY-MM-DD
   dateLabel: string; // e.g. "25.10.2026"
   updatedAtTime: string; // e.g. "14:25"
+  updatedAtMs?: number;
   iconType: UnsavedChatIconType;
   tags?: ChatSessionTag[];
   isArchived?: boolean;
@@ -279,6 +285,7 @@ export interface DocumentDetectionMeta {
 
 export interface UserDocument {
   id: string;
+  userId?: string;
   name: string;
   type: "payslip" | "contract" | "hr_letter" | "other";
   categoryTag?: DocumentCategoryTag;
@@ -293,6 +300,7 @@ export interface UserDocument {
 
 export interface WorkplaceNote {
   id: string;
+  userId?: string;
   title: string;
   date: string;
   description: string;
@@ -301,6 +309,7 @@ export interface WorkplaceNote {
 
 export interface BroadcastMessage {
   id: string;
+  userId?: string;
   title: string;
   content: string;
   date: string;

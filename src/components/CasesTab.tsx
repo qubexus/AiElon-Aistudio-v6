@@ -3,7 +3,8 @@ import { useApp } from "../context/AppContext";
 import {
   computeCaseDocumentProgress,
   getCaseProgressWidthClass,
-  MANUAL_CASE_DOCS_STORAGE_KEY,
+  getStoredManualCompletedDocs,
+  saveStoredManualCompletedDocs,
 } from "../utils/caseProgress";
 import {
   CASE_BOX_DEFINITIONS,
@@ -178,14 +179,9 @@ export const CasesTab: React.FC = () => {
     "all"
   );
   const [searchQuery, setSearchQuery] = useState("");
-  const [manualCompletedDocs, setManualCompletedDocs] = useState<string[]>(() => {
-    try {
-      const raw = localStorage.getItem(MANUAL_CASE_DOCS_STORAGE_KEY);
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [manualCompletedDocs, setManualCompletedDocs] = useState<string[]>(() =>
+    getStoredManualCompletedDocs()
+  );
 
   // Synced 6-box documents per case from shared caseBoxStorage
   const [storedBoxDocs, setStoredBoxDocs] = useState<CaseBoxDocumentItem[]>(() =>
@@ -246,7 +242,7 @@ export const CasesTab: React.FC = () => {
         ? prev.filter((id) => id !== docItemId)
         : [...prev, docItemId];
       try {
-        localStorage.setItem(MANUAL_CASE_DOCS_STORAGE_KEY, JSON.stringify(next));
+        saveStoredManualCompletedDocs(next);
         window.dispatchEvent(new CustomEvent("ask-elon-case-docs-updated"));
       } catch {
         // ignore storage errors

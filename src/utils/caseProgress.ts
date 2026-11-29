@@ -26,13 +26,41 @@ export interface CaseDocumentProgress {
 
 export const MANUAL_CASE_DOCS_STORAGE_KEY = "ask_elon_manual_case_docs_v1";
 
-export function getStoredManualCompletedDocs(): string[] {
+function resolveManualCaseDocsKey(uid?: string | null): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const resolvedUid = uid?.trim() || localStorage.getItem("ask_elon_current_uid")?.trim() || null;
+    if (!resolvedUid) return null;
+    return `ask_elon_${resolvedUid}_manual_case_docs_v1`;
+  } catch {
+    return null;
+  }
+}
+
+export function getStoredManualCompletedDocs(uid?: string | null): string[] {
   if (typeof window === "undefined") return [];
   try {
-    const raw = localStorage.getItem(MANUAL_CASE_DOCS_STORAGE_KEY);
+    const key = resolveManualCaseDocsKey(uid);
+    if (!key) return [];
+    const raw = localStorage.getItem(key);
     return raw ? JSON.parse(raw) : [];
   } catch {
     return [];
+  }
+}
+
+export function saveStoredManualCompletedDocs(ids: string[], uid?: string | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    const key = resolveManualCaseDocsKey(uid);
+    if (!key) return;
+    if (ids.length === 0) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, JSON.stringify(ids));
+    }
+  } catch {
+    // ignore storage errors
   }
 }
 

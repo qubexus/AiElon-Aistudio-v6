@@ -113,6 +113,7 @@ export const MenuDrawer: React.FC = () => {
     setIsVoicePreferencesModalOpen,
     setIsTermsPrivacyModalOpen,
     setIsRegisterModalOpen,
+    setIsAdminModalOpen,
     logoutAndClearDevice,
     voiceConfig,
     broadcastMessages,
@@ -1942,6 +1943,34 @@ export const MenuDrawer: React.FC = () => {
                 </div>
                 <ChevronRight className="w-4 h-4 text-[#8EA4BA] shrink-0" />
               </button>
+
+              {user.role === "admin" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    closeDrawer();
+                    setIsAdminModalOpen(true);
+                  }}
+                  className="w-full flex items-center justify-between px-3.5 py-3 rounded-2xl text-left hover:bg-amber-500/10 transition-all cursor-pointer"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-amber-300 truncate">
+                        {t("adminPanelBtn")}
+                      </p>
+                      <p className="text-xs text-[#8EA4BA] truncate mt-0.5">
+                        {locale === "pl"
+                          ? "Zarządzanie kontami, kodami i ustawieniami"
+                          : locale === "ro"
+                          ? "Administrare conturi, coduri și setări"
+                          : "Manage accounts, promo codes & settings"}
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-[#8EA4BA] shrink-0" />
+                </button>
+              )}
 
               {/* Wyloguj i wyczyść dane z urządzenia */}
               <button

@@ -11,8 +11,10 @@ import {
   FirestoreUserAccount,
   syncUserAccountOnAuth,
   updateFirestoreUserAccount,
+  isBootstrappedAdminEmail,
 } from "../firebase";
 import { Locale } from "../types";
+import { getCurrentStoredUid, resetLocalSession } from "../services/storageService";
 
 export interface GoogleRegisterOptions {
   displayName?: string;
@@ -107,13 +109,21 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     let active = true;
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
       if (!active) return;
-      setFirebaseUser(nextUser);
 
       if (!nextUser) {
+        resetLocalSession(null);
+        setFirebaseUser(null);
         setAccountDoc(null);
         setAuthReady(true);
         return;
       }
+
+      // If logged-in uid differs from stored ask_elon_current_uid (or wasn't recorded), purge local session first
+      if (getCurrentStoredUid() !== nextUser.uid) {
+        resetLocalSession(nextUser.uid);
+      }
+
+      setFirebaseUser(nextUser);
 
       // When signInWithGoogle or registerWithGoogle is actively running, let it perform the single authoritative sync
       if (manualAuthInProgressRef.current) {
@@ -170,7 +180,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       "Ask Elon Member",
     photoUrl: fbUser.photoURL || undefined,
     locale,
-    role: "user",
+    role: fbUser.emailVerified && isBootstrappedAdminEmail(fbUser.email) ? "admin" : "user",
     provider: "google",
     acceptedTermsAt,
   });
@@ -181,6 +191,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     manualAuthInProgressRef.current = true;
     try {
       const credential = await signInWithPopup(auth, googleProvider);
+      // Clear local session before saving/loading the authenticated account and record new ask_elon_current_uid
+      resetLocalSession(credential.user.uid);
       setFirebaseUser(credential.user);
       try {
         const { account, isNewAccount } = await syncUserAccountOnAuth(credential.user, {
@@ -223,6 +235,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       manualAuthInProgressRef.current = true;
       try {
         const credential = await signInWithPopup(auth, googleProvider);
+        // Clear all local app keys before saving the newly registered user and store ask_elon_current_uid
+        resetLocalSession(credential.user.uid);
         setFirebaseUser(credential.user);
         const acceptedTermsAt = new Date().toISOString();
         try {
@@ -261,6 +275,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setAuthError(null);
     setAuthLoading(true);
     try {
+      resetLocalSession(null);
       await signOut(auth);
       setFirebaseUser(null);
       setAccountDoc(null);
