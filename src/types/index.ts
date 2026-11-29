@@ -57,6 +57,8 @@ export interface UserProfile {
   lastPasswordResetAt?: string;
   voiceConfig?: ElonVoiceConfig;
   acceptedTermsAt?: string;
+  photoUrl?: string;
+  authProvider?: "google";
 }
 
 export interface CaseNote {

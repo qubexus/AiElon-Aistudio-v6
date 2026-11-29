@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
+import { AnimatePresence, motion, useReducedMotion, type Variants } from "framer-motion";
 import { useApp } from "../context/AppContext";
 import {
   Locale,
@@ -23,6 +24,7 @@ import { LegalLetterFooter } from "./LegalLetterFooter";
 import { Tooltip } from "./Tooltip";
 import { CameraScannerModal } from "./CameraScannerModal";
 import { analyzeUploadedDocument, DOCUMENT_TAG_STYLES } from "../utils/documentClassifier";
+import { useHaptics } from "../hooks/useHaptics";
 import {
   computeCaseDocumentProgress,
   getCaseProgressWidthClass,
@@ -53,6 +55,7 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Check,
   Sparkles,
   Download,
   Mail,
@@ -84,6 +87,7 @@ import {
   Pin,
   MoreHorizontal,
   ArrowLeft,
+  Calculator,
 } from "lucide-react";
 
 const SPEECH_RATES = [0.92, 1.0, 1.15] as const;
@@ -923,7 +927,66 @@ interface ChatMessageTimeGroup {
   isSystemGroup: boolean;
 }
 
+interface ChatMessageMotionCustom {
+  isAI: boolean;
+  staggerIndex: number;
+  reducedMotion: boolean;
+}
+
+const chatMessageListVariants: Variants = {
+  hidden: {},
+  visible: (reducedMotion: boolean = false) => ({
+    transition: reducedMotion
+      ? { staggerChildren: 0 }
+      : {
+          staggerChildren: 0.055,
+          delayChildren: 0.02,
+        },
+  }),
+};
+
+const chatMessageItemVariants: Variants = {
+  hidden: ({ isAI, reducedMotion }: ChatMessageMotionCustom) =>
+    reducedMotion
+      ? { opacity: 0 }
+      : {
+          opacity: 0,
+          y: 14,
+          x: isAI ? -10 : 10,
+          scale: 0.97,
+        },
+  visible: ({ staggerIndex, reducedMotion }: ChatMessageMotionCustom) => ({
+    opacity: 1,
+    y: 0,
+    x: 0,
+    scale: 1,
+    transition: reducedMotion
+      ? { duration: 0.14 }
+      : {
+          type: "spring",
+          stiffness: 360,
+          damping: 28,
+          mass: 0.75,
+          delay: Math.min(staggerIndex, 6) * 0.055,
+        },
+  }),
+  exit: ({ reducedMotion }: ChatMessageMotionCustom) =>
+    reducedMotion
+      ? { opacity: 0, transition: { duration: 0.1 } }
+      : {
+          opacity: 0,
+          y: -6,
+          scale: 0.98,
+          transition: { duration: 0.16, ease: "easeOut" },
+        },
+};
+
 export const ChatTab: React.FC = () => {
+  const prefersReducedMotion = useReducedMotion() ?? false;
+  const haptics = useHaptics();
+  const messageStaggerIndexMapRef = useRef<Map<string, number>>(new Map());
+  const lastMessageBatchAtRef = useRef<number>(0);
+  const lastBatchCounterRef = useRef<number>(0);
   const {
     t,
     chatMessages,
@@ -1002,6 +1065,36 @@ export const ChatTab: React.FC = () => {
     chatMessages.some((m) => m.role === "user")
   );
 
+  // Assign a deterministic, capped stagger slot per newly arriving batch of chat messages
+  const messageStaggerById = useMemo(() => {
+    const map = messageStaggerIndexMapRef.current;
+    const activeIds = new Set(chatMessages.map((m) => m.id));
+    for (const existingId of map.keys()) {
+      if (!activeIds.has(existingId)) {
+        map.delete(existingId);
+      }
+    }
+
+    const unseen = chatMessages.filter((m) => m.id !== "msg_init" && !map.has(m.id));
+    if (unseen.length > 0) {
+      const now = Date.now();
+      const withinBurstWindow = now - lastMessageBatchAtRef.current < 400;
+      let nextSlot = withinBurstWindow ? lastBatchCounterRef.current : 0;
+      for (const msg of unseen) {
+        map.set(msg.id, nextSlot);
+        nextSlot += 1;
+      }
+      lastMessageBatchAtRef.current = now;
+      lastBatchCounterRef.current = nextSlot;
+    }
+
+    const snapshot: Record<string, number> = {};
+    for (const msg of chatMessages) {
+      snapshot[msg.id] = map.get(msg.id) ?? 0;
+    }
+    return snapshot;
+  }, [chatMessages]);
+
   // Context Menu state for individual chat bubbles (triggered on long-press or right-click)
   const [bubbleContextMenu, setBubbleContextMenu] = useState<{
     msgId: string;
@@ -1028,12 +1121,8 @@ export const ChatTab: React.FC = () => {
     const clampedX = Math.max(12, Math.min(clientX, vw - menuWidth - 12));
     const clampedY = Math.max(56, Math.min(clientY, vh - menuHeight - 84));
     setBubbleContextMenu({ msgId, x: clampedX, y: clampedY });
-    try {
-      navigator.vibrate?.(15);
-    } catch {
-      // ignore if unsupported
-    }
-  }, []);
+    haptics.medium();
+  }, [haptics]);
 
   useEffect(() => {
     if (!bubbleContextMenu) return;
@@ -1058,9 +1147,87 @@ export const ChatTab: React.FC = () => {
     };
   }, [bubbleContextMenu]);
 
+  const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+  const copiedMessageTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const handleCopyMessageText = useCallback(
+    async (msgId: string, rawText: string, isAiResponse: boolean) => {
+      const textToCopy = rawText.trim();
+      if (!textToCopy) return;
+
+      let copied = false;
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          await navigator.clipboard.writeText(textToCopy);
+          copied = true;
+        }
+      } catch {
+        copied = false;
+      }
+
+      if (!copied && typeof document !== "undefined") {
+        try {
+          const textarea = document.createElement("textarea");
+          textarea.value = textToCopy;
+          textarea.setAttribute("readonly", "");
+          textarea.style.position = "fixed";
+          textarea.style.top = "-9999px";
+          textarea.style.opacity = "0";
+          document.body.appendChild(textarea);
+          textarea.focus();
+          textarea.select();
+          copied = document.execCommand("copy");
+          document.body.removeChild(textarea);
+        } catch {
+          copied = false;
+        }
+      }
+
+      if (copied) {
+        haptics.success();
+        setCopiedMessageId(msgId);
+        if (copiedMessageTimerRef.current) {
+          clearTimeout(copiedMessageTimerRef.current);
+        }
+        copiedMessageTimerRef.current = setTimeout(() => {
+          setCopiedMessageId((prev) => (prev === msgId ? null : prev));
+          copiedMessageTimerRef.current = null;
+        }, 2000);
+
+        showToast(
+          isAiResponse
+            ? locale === "pl"
+              ? "Skopiowano poradę prawną do schowka."
+              : locale === "ro"
+              ? "Sfatul juridic a fost copiat în clipboard."
+              : "Copied legal advice to clipboard."
+            : locale === "pl"
+            ? "Skopiowano tekst wiadomości do schowka."
+            : locale === "ro"
+            ? "Textul mesajului a fost copiat."
+            : "Copied message text to clipboard."
+        );
+      } else {
+        haptics.error();
+        showToast(
+          locale === "pl"
+            ? "Nie udało się skopiować tekstu do schowka."
+            : locale === "ro"
+            ? "Nu s-a putut copia textul în clipboard."
+            : "Could not copy text to clipboard."
+        );
+      }
+    },
+    [haptics, locale, showToast]
+  );
+
   useEffect(() => {
     return () => {
       clearBubbleLongPress();
+      if (copiedMessageTimerRef.current) {
+        clearTimeout(copiedMessageTimerRef.current);
+        copiedMessageTimerRef.current = null;
+      }
     };
   }, [clearBubbleLongPress]);
 
@@ -1789,6 +1956,574 @@ export const ChatTab: React.FC = () => {
       setIsContextPreviewOpen(false);
     }
   }, [allowDocLibraryContext, activeDocumentContext.docs.length]);
+
+  // Context-adaptive horizontal quick-reply chips rendered above the chat input box
+  const contextualQuickReplyChips = useMemo(() => {
+    interface QuickReplyChip {
+      id: string;
+      label: string;
+      prompt: string;
+      icon: "calc" | "scale" | "file" | "clock" | "shield" | "heart" | "search";
+    }
+
+    const latestRecentText = [
+      chatDraft,
+      ...chatMessages
+        .filter((m) => m.id !== "msg_init")
+        .slice(-3)
+        .map((m) => m.text),
+    ]
+      .join(" ")
+      .toLowerCase();
+
+    const attachedDoc =
+      attachedDocIds.length > 0 && allowDocLibraryContext
+        ? activeDocumentContext.primaryDoc
+        : null;
+
+    // 1. Attached document takes top contextual priority
+    if (attachedDoc) {
+      const isPayslipDoc =
+        attachedDoc.type === "payslip" ||
+        /paystub|payslip/i.test(attachedDoc.categoryTag || attachedDoc.name);
+      const isContractDoc =
+        attachedDoc.type === "contract" ||
+        /contract/i.test(attachedDoc.categoryTag || attachedDoc.name);
+
+      if (isPayslipDoc) {
+        return [
+          {
+            id: "qr_doc_calc_wages",
+            label:
+              locale === "pl"
+                ? "Policz wypłatę"
+                : locale === "ro"
+                ? "Calculează salariul"
+                : "Calculate wages",
+            prompt:
+              locale === "pl"
+                ? `Przelicz dokładnie godziny, nadgodziny i potrącenia z załączonego dokumentu (${attachedDoc.name}) pod kątem UK National Living Wage.`
+                : locale === "ro"
+                ? `Calculează exact orele, orele suplimentare și reținerile din documentul atașat (${attachedDoc.name}) conform UK National Living Wage.`
+                : `Calculate exact hours, overtime, and deductions from my attached payslip (${attachedDoc.name}) against the UK National Living Wage.`,
+            icon: "calc",
+          },
+          {
+            id: "qr_doc_era13",
+            label:
+              locale === "pl"
+                ? "Powołaj się na ERA s.13"
+                : locale === "ro"
+                ? "Citează ERA s.13"
+                : "Cite ERA 1996 s.13",
+            prompt:
+              locale === "pl"
+                ? "Powołaj się na Section 13 Employment Rights Act 1996 (bezprawne potrącenia) na podstawie mojego payslipa i napisz pismo do Payroll/HR."
+                : locale === "ro"
+                ? "Citează Secțiunea 13 din Employment Rights Act 1996 (rețineri ilegale) pe baza fluturașului meu și redactează mesajul către HR."
+                : "Cite Section 13 of the Employment Rights Act 1996 (unlawful deductions) based on my payslip and draft a query to Payroll/HR.",
+            icon: "scale",
+          },
+          {
+            id: "qr_doc_acas",
+            label:
+              locale === "pl"
+                ? "Powołaj się na ACAS"
+                : locale === "ro"
+                ? "Citează codul ACAS"
+                : "Cite ACAS code",
+            prompt:
+              locale === "pl"
+                ? "Powołaj się na ACAS Code of Practice i opisz kolejne kroki, jeśli HR nie zwróci brakującej wypłaty."
+                : locale === "ro"
+                ? "Citează ACAS Code of Practice și explică pașii următori dacă HR nu returnează diferența de salariu."
+                : "Cite the ACAS Code of Practice and explain next steps if HR fails to repay the shortfall.",
+            icon: "shield",
+          },
+          {
+            id: "qr_doc_demand",
+            label:
+              locale === "pl"
+                ? "Wezwanie 7 dni"
+                : locale === "ro"
+                ? "Somație 7 zile"
+                : "7-day demand letter",
+            prompt:
+              locale === "pl"
+                ? "Przygotuj oficjalne 7-dniowe wezwanie do zapłaty brakującej kwoty z załączonego payslipa."
+                : locale === "ro"
+                ? "Redactează o somație oficială cu termen de 7 zile pentru suma lipsă din fluturașul atașat."
+                : "Draft a formal 7-day demand letter for the missing pay shown on my attached payslip.",
+            icon: "file",
+          },
+        ] as QuickReplyChip[];
+      }
+
+      if (isContractDoc) {
+        return [
+          {
+            id: "qr_doc_contract_audit",
+            label:
+              locale === "pl"
+                ? "Sprawdź klauzule"
+                : locale === "ro"
+                ? "Verifică clauzele"
+                : "Audit contract clauses",
+            prompt:
+              locale === "pl"
+                ? `Sprawdź załączony kontrakt (${attachedDoc.name}) pod kątem nieuczciwych klauzul, potrąceń i okresu wypowiedzenia.`
+                : locale === "ro"
+                ? `Verifică contractul atașat (${attachedDoc.name}) pentru clauze abuzive, rețineri și perioada de preaviz.`
+                : `Audit my attached contract (${attachedDoc.name}) for unfair clauses, unlawful deductions, and notice period terms.`,
+            icon: "search",
+          },
+          {
+            id: "qr_doc_holiday",
+            label:
+              locale === "pl"
+                ? "Policz urlop (5.6 tyg.)"
+                : locale === "ro"
+                ? "Calculează concediul"
+                : "Calculate holiday pay",
+            prompt:
+              locale === "pl"
+                ? "Sprawdź mój wymiar płatnego urlopu (5.6 tygodnia / 12.07%) na podstawie kontraktu i Working Time Regulations 1998."
+                : locale === "ro"
+                ? "Verifică dreptul meu la concediu plătit (5.6 săptămâni / 12.07%) conform contractului și Working Time Regulations 1998."
+                : "Check my statutory holiday entitlement (5.6 weeks / 12.07%) under this contract and Working Time Regulations 1998.",
+            icon: "calc",
+          },
+          {
+            id: "qr_doc_acas_contract",
+            label:
+              locale === "pl"
+                ? "Powołaj się na ACAS"
+                : locale === "ro"
+                ? "Citează codul ACAS"
+                : "Cite ACAS code",
+            prompt:
+              locale === "pl"
+                ? "Jakie zasady ACAS i Section 1 ERA 1996 chronią mnie przed jednostronną zmianą tego kontraktu?"
+                : locale === "ro"
+                ? "Ce reguli ACAS și Secțiunea 1 ERA 1996 mă protejează împotriva modificării unilaterale a contractului?"
+                : "Which ACAS rules and Section 1 ERA 1996 rights protect me against unilateral changes to this contract?",
+            icon: "scale",
+          },
+          {
+            id: "qr_doc_hr_reply",
+            label:
+              locale === "pl"
+                ? "Napisz do HR"
+                : locale === "ro"
+                ? "Scrie la HR"
+                : "Draft HR letter",
+            prompt:
+              locale === "pl"
+                ? "Przygotuj uprzejme, ale stanowcze pismo po angielsku do HR z prośbą o wyjaśnienie i poprawę zapisów umowy."
+                : locale === "ro"
+                ? "Redactează o scrisoare oficială în engleză către HR solicitând clarificarea și corectarea clauzelor contractuale."
+                : "Draft a polite but firm English letter to HR asking to clarify and amend the disputed contract terms.",
+            icon: "file",
+          },
+        ] as QuickReplyChip[];
+      }
+    }
+
+    const topic = conversationPathMeta.categoryType;
+
+    // 2. Wages / Payslip / Overtime / Unlawful Deductions
+    if (
+      topic === "wages" ||
+      /payslip|overtime|nadgodzin|wypłat|pensj|potrąc|deduct|wage|arrears|nmw|minimum wage|salari/i.test(
+        latestRecentText
+      )
+    ) {
+      return [
+        {
+          id: "qr_wages_calc",
+          label:
+            locale === "pl"
+              ? "Policz wypłatę"
+              : locale === "ro"
+              ? "Calculează salariul"
+              : "Calculate wages",
+          prompt:
+            locale === "pl"
+              ? "Policz krok po kroku należną mi kwotę za brakujące godziny/nadgodziny na podstawie mojej stawki godzinowej i UK National Living Wage."
+              : locale === "ro"
+              ? "Calculează pas cu pas suma care mi se cuvine pentru orele/orele suplimentare neplătite pe baza tarifului meu orar și UK National Living Wage."
+              : "Calculate my exact unpaid wages and overtime arrears step by step using my hourly rate and UK National Living Wage rules.",
+          icon: "calc",
+        },
+        {
+          id: "qr_wages_acas",
+          label:
+            locale === "pl"
+              ? "Powołaj się na ACAS"
+              : locale === "ro"
+              ? "Citează codul ACAS"
+              : "Cite ACAS code",
+          prompt:
+            locale === "pl"
+              ? "Powołaj się na ACAS Code of Practice i Section 13 ERA 1996, które powinienem zacytować w wezwaniu do HR."
+              : locale === "ro"
+              ? "Citează ACAS Code of Practice și Secțiunea 13 ERA 1996 pe care ar trebui să le includ în mesajul către HR."
+              : "Cite the relevant ACAS Code of Practice and Section 13 ERA 1996 rules I should include in my message to HR.",
+          icon: "scale",
+        },
+        {
+          id: "qr_wages_lba",
+          label:
+            locale === "pl"
+              ? "Wezwanie 7 dni"
+              : locale === "ro"
+              ? "Somație 7 zile"
+              : "Draft 7-day demand",
+          prompt:
+            locale === "pl"
+              ? "Napisz gotowe pismo po angielsku (Letter Before Action) z terminem 7 dni na wypłatę zaległego wynagrodzenia przed ACAS."
+              : locale === "ro"
+              ? "Redactează o scrisoare oficială în engleză (Letter Before Action) cu termen de 7 zile pentru plata restanțelor înainte de ACAS."
+              : "Draft a formal English Letter Before Action giving HR 7 days to pay my wage arrears before ACAS Early Conciliation.",
+          icon: "file",
+        },
+        {
+          id: "qr_wages_deadline",
+          label:
+            locale === "pl"
+              ? "Sprawdź termin 3 mies."
+              : locale === "ro"
+              ? "Verifică termenul 3 luni"
+              : "Check 3-month deadline",
+          prompt:
+            locale === "pl"
+              ? "Jak liczyć termin 3 miesięcy minus 1 dzień do ACAS Early Conciliation przy serii bezprawnych potrąceń z wypłaty?"
+              : locale === "ro"
+              ? "Cum se calculează termenul de 3 luni minus 1 zi pentru ACAS Early Conciliation în cazul reținerilor repetate?"
+              : "How is the strict 3 months minus 1 day ACAS Early Conciliation deadline calculated for a series of wage deductions?",
+          icon: "clock",
+        },
+      ] as QuickReplyChip[];
+    }
+
+    // 3. Sick Pay / Fit Note / SSP
+    if (
+      topic === "sick_pay" ||
+      /ssp|sick|fit note|med3|chorobow|zwolnien|medical/i.test(latestRecentText)
+    ) {
+      return [
+        {
+          id: "qr_ssp_calc",
+          label:
+            locale === "pl"
+              ? "Policz chorobowe SSP"
+              : locale === "ro"
+              ? "Calculează SSP"
+              : "Calculate SSP",
+          prompt:
+            locale === "pl"
+              ? "Policz dokładnie ile Statutory Sick Pay (SSP) mi przysługuje, uwzględniając dni wyczekiwania i próg LEL."
+              : locale === "ro"
+              ? "Calculează exact cât Statutory Sick Pay (SSP) mi se cuvine, incluzând zilele de așteptare și pragul LEL."
+              : "Calculate my exact Statutory Sick Pay (SSP) entitlement, including qualifying waiting days and the Lower Earnings Limit.",
+          icon: "calc",
+        },
+        {
+          id: "qr_ssp1_form",
+          label:
+            locale === "pl"
+              ? "Żądaj formularza SSP1"
+              : locale === "ro"
+              ? "Solicită formularul SSP1"
+              : "Request SSP1 form",
+          prompt:
+            locale === "pl"
+              ? "Napisz oficjalne pismo do HR żądające wypłaty SSP lub wydania formularza HMRC SSP1 w ustawowym terminie 7 dni."
+              : locale === "ro"
+              ? "Redactează o cerere oficială către HR pentru plata SSP sau eliberarea formularului HMRC SSP1 în termenul legal de 7 zile."
+              : "Draft a formal letter to HR demanding Statutory Sick Pay or HMRC Form SSP1 within the statutory 7-day limit.",
+          icon: "file",
+        },
+        {
+          id: "qr_ssp_acas",
+          label:
+            locale === "pl"
+              ? "Powołaj się na ACAS"
+              : locale === "ro"
+              ? "Citează codul ACAS"
+              : "Cite ACAS code",
+          prompt:
+            locale === "pl"
+              ? "Powołaj się na wytyczne ACAS dotyczące zwolnienia Fit Note i ochrony pracownika przed presją w trakcie choroby."
+              : locale === "ro"
+              ? "Citează ghidul ACAS privind Fit Note și protecția angajatului împotriva presiunilor în concediu medical."
+              : "Cite ACAS guidance on Fit Notes, sickness absence meetings, and protection against pressure while off sick.",
+          icon: "scale",
+        },
+        {
+          id: "qr_ssp_rights",
+          label:
+            locale === "pl"
+              ? "Ochrona przed zwolnieniem"
+              : locale === "ro"
+              ? "Protecție la concediere"
+              : "Dismissal protection",
+          prompt:
+            locale === "pl"
+              ? "Czy pracodawca może mnie zwolnić na chorobowym i jakie mam prawa ochronne w UK?"
+              : locale === "ro"
+              ? "Mă poate concedia angajatorul în timpul concediului medical și ce protecție legală am în UK?"
+              : "Can my employer dismiss me while on sick leave, and what statutory protections apply in the UK?",
+          icon: "heart",
+        },
+      ] as QuickReplyChip[];
+    }
+
+    // 4. Grievance / Disciplinary / Dismissal / Settlement
+    if (
+      topic === "grievance" ||
+      topic === "dismissal" ||
+      topic === "settlement" ||
+      /grievance|disciplinar|dismiss|mobbing|bully|harass|warning|hearing|zwolnien|dyscyplin|skarg|acas/i.test(
+        latestRecentText
+      )
+    ) {
+      return [
+        {
+          id: "qr_grv_acas",
+          label:
+            locale === "pl"
+              ? "Powołaj się na ACAS"
+              : locale === "ro"
+              ? "Citează codul ACAS"
+              : "Cite ACAS code",
+          prompt:
+            locale === "pl"
+              ? "Powołaj się na konkretne punkty ACAS Code of Practice No. 1, których pracodawca musi przestrzegać w tej procedurze."
+              : locale === "ro"
+              ? "Citează punctele exacte din ACAS Code of Practice No. 1 pe care angajatorul trebuie să le respecte în această procedură."
+              : "Cite the exact ACAS Code of Practice No. 1 provisions my employer must follow during this procedure.",
+          icon: "scale",
+        },
+        {
+          id: "qr_grv_companion",
+          label:
+            locale === "pl"
+              ? "Prawo do świadka (s.10)"
+              : locale === "ro"
+              ? "Drept la însoțitor (s.10)"
+              : "Right to companion",
+          prompt:
+            locale === "pl"
+              ? "Wyjaśnij moje ustawowe prawo do osoby towarzyszącej na spotkaniu (Section 10 Employment Relations Act 1999) i napisz prośbę o przesunięcie terminu."
+              : locale === "ro"
+              ? "Explică dreptul meu legal de a fi însoțit la audiere (Secțiunea 10 Employment Relations Act 1999) și redactează o cerere de reprogramare."
+              : "Explain my statutory right to be accompanied at the hearing (Section 10 ERA 1999) and draft a postponement request if needed.",
+          icon: "shield",
+        },
+        {
+          id: "qr_grv_letter",
+          label:
+            locale === "pl"
+              ? "Napisz Formal Grievance"
+              : locale === "ro"
+              ? "Redactează Formal Grievance"
+              : "Draft Formal Grievance",
+          prompt:
+            locale === "pl"
+              ? "Przygotuj oficjalną skargę Formal Grievance po angielsku z powołaniem na ACAS Code of Practice."
+              : locale === "ro"
+              ? "Redactează o plângere oficială Formal Grievance în engleză bazată pe ACAS Code of Practice."
+              : "Draft a complete Formal Grievance letter in English grounded in the ACAS Code of Practice.",
+          icon: "file",
+        },
+        {
+          id: "qr_grv_calc",
+          label:
+            locale === "pl"
+              ? "Policz odprawę / zaległości"
+              : locale === "ro"
+              ? "Calculează compensația"
+              : "Calculate wages & notice",
+          prompt:
+            locale === "pl"
+              ? "Policz należne mi wynagrodzenie za okres wypowiedzenia (notice pay) oraz niewykorzystany urlop."
+              : locale === "ro"
+              ? "Calculează plata pentru perioada de preaviz (notice pay) și concediul neefectuat."
+              : "Calculate my statutory notice pay, accrued holiday pay, and any unpaid wages owed to me.",
+          icon: "calc",
+        },
+      ] as QuickReplyChip[];
+    }
+
+    // 5. Contract / Zero-hours / Holiday / Breaks / GDPR SAR
+    if (
+      topic === "contract" ||
+      topic === "data" ||
+      /contract|zero-hour|shift|rota|holiday|urlop|break|przerw|sar|gdpr|umow/i.test(
+        latestRecentText
+      )
+    ) {
+      return [
+        {
+          id: "qr_ctr_holiday",
+          label:
+            locale === "pl"
+              ? "Policz urlop i wypłatę"
+              : locale === "ro"
+              ? "Calculează concediul"
+              : "Calculate holiday pay",
+          prompt:
+            locale === "pl"
+              ? "Policz mój należny płatny urlop (5.6 tygodnia / 12.07% dla zmiennych godzin) zgodnie z Working Time Regulations 1998."
+              : locale === "ro"
+              ? "Calculează concediul meu plătit (5.6 săptămâni / 12.07% pentru ore variabile) conform Working Time Regulations 1998."
+              : "Calculate my accrued statutory holiday pay (5.6 weeks / 12.07% for irregular hours) under Working Time Regulations 1998.",
+          icon: "calc",
+        },
+        {
+          id: "qr_ctr_acas",
+          label:
+            locale === "pl"
+              ? "Powołaj się na ACAS"
+              : locale === "ro"
+              ? "Citează codul ACAS"
+              : "Cite ACAS code",
+          prompt:
+            locale === "pl"
+              ? "Powołaj się na zasady ACAS i Section 1 ERA 1996 dotyczące zmian grafiku, obcinania godzin i warunków umowy."
+              : locale === "ro"
+              ? "Citează regulile ACAS și Secțiunea 1 ERA 1996 privind modificarea turelor, reducerea orelor și termenii contractului."
+              : "Cite ACAS guidance and Section 1 ERA 1996 on shift cuts, contract changes, and written particulars.",
+          icon: "scale",
+        },
+        {
+          id: "qr_ctr_sar",
+          label:
+            locale === "pl"
+              ? "Wniosek SAR (GDPR)"
+              : locale === "ro"
+              ? "Cerere SAR (GDPR)"
+              : "Request SAR records",
+          prompt:
+            locale === "pl"
+              ? "Przygotuj wniosek GDPR Subject Access Request (SAR) o wydanie kopii moich grafików, payslipów i notatek HR w ciągu 30 dni."
+              : locale === "ro"
+              ? "Redactează o cerere GDPR Subject Access Request (SAR) pentru copiile turelor, fluturașilor și notelor HR în termen de 30 de zile."
+              : "Draft a GDPR Subject Access Request (SAR) requiring HR to send my rotas, payslips, and HR notes within 1 month.",
+          icon: "file",
+        },
+        {
+          id: "qr_ctr_breaks",
+          label:
+            locale === "pl"
+              ? "Przerwy i czas pracy"
+              : locale === "ro"
+              ? "Pauze și timp de lucru"
+              : "Check rest breaks",
+          prompt:
+            locale === "pl"
+              ? "Jakie przerwy w pracy (20 min po 6h) i odpoczynek dobowy (11h) gwarantuje Working Time Regulations 1998?"
+              : locale === "ro"
+              ? "Ce pauze (20 min după 6h) și odihnă zilnică (11h) garantează Working Time Regulations 1998?"
+              : "What rest breaks (20 min over 6h) and daily rest (11h) are guaranteed under the Working Time Regulations 1998?",
+          icon: "clock",
+        },
+      ] as QuickReplyChip[];
+    }
+
+    // 6. Default / General UK Employment Law Quick-Reply Chips
+    return [
+      {
+        id: "qr_gen_calc_wages",
+        label:
+          locale === "pl"
+            ? "Policz wypłatę"
+            : locale === "ro"
+            ? "Calculează salariul"
+            : "Calculate wages",
+        prompt:
+          locale === "pl"
+            ? "Pomóż mi policzyć brakującą wypłatę, nadgodziny lub urlop zgodnie z prawem pracy w UK (ERA 1996 / NMW)."
+            : locale === "ro"
+            ? "Ajută-mă să calculez salariul restant, orele suplimentare sau concediul conform legislației muncii din UK."
+            : "Help me calculate my unpaid wages, overtime, or accrued holiday pay under UK employment law.",
+        icon: "calc",
+      },
+      {
+        id: "qr_gen_cite_acas",
+        label:
+          locale === "pl"
+            ? "Powołaj się na ACAS"
+            : locale === "ro"
+            ? "Citează codul ACAS"
+            : "Cite ACAS code",
+        prompt:
+          locale === "pl"
+            ? "Powołaj się na kluczowe zasady ACAS Code of Practice, które chronią mnie w rozmowie z pracodawcą i HR."
+            : locale === "ro"
+            ? "Citează regulile cheie din ACAS Code of Practice care mă protejează în discuția cu angajatorul și HR."
+            : "Cite the key ACAS Code of Practice rules I should rely on when raising this issue with my employer and HR.",
+        icon: "scale",
+      },
+      {
+        id: "qr_gen_draft_hr",
+        label:
+          locale === "pl"
+            ? "Napisz pismo do HR"
+            : locale === "ro"
+            ? "Redactează scrisoare HR"
+            : "Draft HR letter",
+        prompt:
+          locale === "pl"
+            ? "Pomóż mi napisać oficjalne pismo po angielsku do HR z powołaniem na brytyjskie przepisy prawa pracy."
+            : locale === "ro"
+            ? "Ajută-mă să redactez o scrisoare oficială în engleză către HR bazată pe legislația muncii din UK."
+            : "Help me draft a formal English letter to HR grounded in UK employment statutes.",
+        icon: "file",
+      },
+      {
+        id: "qr_gen_ssp",
+        label:
+          locale === "pl"
+            ? "Sprawdź chorobowe SSP"
+            : locale === "ro"
+            ? "Verifică SSP"
+            : "Check sick pay (SSP)",
+        prompt:
+          locale === "pl"
+            ? "Jakie są moje prawa do chorobowego Statutory Sick Pay (SSP) i kiedy pracodawca musi wydać formularz SSP1?"
+            : locale === "ro"
+            ? "Care sunt drepturile mele la Statutory Sick Pay (SSP) și când trebuie angajatorul să emită formularul SSP1?"
+            : "What are my rights to Statutory Sick Pay (SSP) and when must my employer issue HMRC Form SSP1?",
+        icon: "heart",
+      },
+      {
+        id: "qr_gen_deadline",
+        label:
+          locale === "pl"
+            ? "Termin ACAS (3 mies.)"
+            : locale === "ro"
+            ? "Termen ACAS (3 luni)"
+            : "ACAS 3-month limit",
+        prompt:
+          locale === "pl"
+            ? "Wyjaśnij jak działa termin 3 miesięcy minus 1 dzień na zgłoszenie sporu do ACAS Early Conciliation."
+            : locale === "ro"
+            ? "Explică cum funcționează termenul de 3 luni minus 1 zi pentru sesizarea ACAS Early Conciliation."
+            : "Explain how the 3 months minus 1 day time limit works for ACAS Early Conciliation and Employment Tribunal claims.",
+        icon: "clock",
+      },
+    ] as QuickReplyChip[];
+  }, [
+    activeDocumentContext.primaryDoc,
+    allowDocLibraryContext,
+    attachedDocIds.length,
+    chatDraft,
+    chatMessages,
+    conversationPathMeta.categoryType,
+    locale,
+  ]);
 
   useEffect(() => {
     if (!isContextPreviewOpen) return;
@@ -3225,7 +3960,14 @@ export const ChatTab: React.FC = () => {
     }
   }, []);
 
-  // Smooth, reliable auto-scroll helper that moves the chat container to the exact bottom
+  const latestMsgIdRef = useRef<string | null>(
+    chatMessages[chatMessages.length - 1]?.id ?? null
+  );
+  const speakingMsgIdRef = useRef<string | null>(speakingMsgId);
+  latestMsgIdRef.current = chatMessages[chatMessages.length - 1]?.id ?? null;
+  speakingMsgIdRef.current = speakingMsgId;
+
+  // Stable, reliable auto-scroll helper that moves the chat container to the exact bottom
   const scrollToActiveStreamOrBottom = useCallback(
     (mode: "instant" | "follow" | "smooth" = "follow", forcePin: boolean = false) => {
       if (forcePin) {
@@ -3252,9 +3994,12 @@ export const ChatTab: React.FC = () => {
         }
 
         // Check if user is playing an older message's audio (not the last message in the list)
-        const lastMsg = chatMessages[chatMessages.length - 1];
+        const currentLastMsgId = latestMsgIdRef.current;
+        const currentSpeakingId = speakingMsgIdRef.current;
         const isSpeakingOlderMessage =
-          Boolean(speakingMsgId) && lastMsg && speakingMsgId !== lastMsg.id;
+          Boolean(currentSpeakingId) &&
+          currentLastMsgId !== null &&
+          currentSpeakingId !== currentLastMsgId;
 
         if (isSpeakingOlderMessage && activeMessageRef.current && !forcePin) {
           const msgEl = activeMessageRef.current;
@@ -3296,16 +4041,15 @@ export const ChatTab: React.FC = () => {
         }, mode === "smooth" ? 450 : 100);
       });
     },
-    [chatMessages, speakingMsgId]
+    []
   );
 
   // Immediately position the chat container at the latest message when opening ChatTab
   useEffect(() => {
     scrollToActiveStreamOrBottom("instant", true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [scrollToActiveStreamOrBottom]);
 
-  // Automatically scroll to the bottom whenever a new message arrives, streams, or loading begins
+  // Automatically scroll to the bottom whenever a new message arrives, streams, or finishes generating
   useEffect(() => {
     const lastMsg = chatMessages[chatMessages.length - 1];
     const lastMsgId = lastMsg?.id ?? null;
@@ -3318,6 +4062,7 @@ export const ChatTab: React.FC = () => {
       lastMsgId === prevLastMsgIdRef.current &&
       lastMsgTextLen > prevLastMsgTextLenRef.current;
     const loadingJustStarted = isChatLoading && !prevIsChatLoadingRef.current;
+    const loadingJustFinished = !isChatLoading && prevIsChatLoadingRef.current;
     const speakingChanged = speakingMsgId !== prevSpeakingMsgIdRef.current;
 
     prevMsgCountRef.current = chatMessages.length;
@@ -3332,7 +4077,8 @@ export const ChatTab: React.FC = () => {
       return;
     }
 
-    if (loadingJustStarted) {
+    if (loadingJustStarted || loadingJustFinished) {
+      // Keep typing bubble and newly finalized generated responses/envelopes cleanly in view
       if (isAutoScrollPinnedRef.current) {
         scrollToActiveStreamOrBottom("smooth", false);
       }
@@ -3353,10 +4099,12 @@ export const ChatTab: React.FC = () => {
     }
   }, [chatMessages, isChatLoading, revealedCharsById, speakingMsgId, scrollToActiveStreamOrBottom]);
 
-  // Observe content height growth (e.g., long document generation, animated envelope mount, or wrapping lines) while pinned
+  // Persistently observe both content growth (streaming tokens, mounted letter cards, wrapping lines)
+  // and scroll container viewport changes (mobile keyboard, bottom dock height) without resetting mid-stream
   useEffect(() => {
     const contentEl = messagesContentRef.current;
-    if (!contentEl || typeof ResizeObserver === "undefined") return;
+    const containerEl = scrollContainerRef.current;
+    if ((!contentEl && !containerEl) || typeof ResizeObserver === "undefined") return;
 
     const observer = new ResizeObserver(() => {
       if (isAutoScrollPinnedRef.current) {
@@ -3364,7 +4112,8 @@ export const ChatTab: React.FC = () => {
       }
     });
 
-    observer.observe(contentEl);
+    if (contentEl) observer.observe(contentEl);
+    if (containerEl) observer.observe(containerEl);
     return () => observer.disconnect();
   }, [scrollToActiveStreamOrBottom]);
 
@@ -4359,7 +5108,35 @@ export const ChatTab: React.FC = () => {
     };
   }, [stopMediaStreams]);
 
+  const [isHoldToTalkActive, setIsHoldToTalkActive] = useState(false);
+  const holdToTalkActiveRef = useRef(false);
+  const holdPressStartAtRef = useRef(0);
+  const holdPointerIdRef = useRef<number | null>(null);
+  const holdCancelledBeforeMicReadyRef = useRef(false);
+  const dictationStartingRef = useRef(false);
+  const isDictatingRef = useRef(false);
+  const suppressNextMicClickRef = useRef(false);
+  const suppressMicClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    isDictatingRef.current = isDictating;
+  }, [isDictating]);
+
+  useEffect(() => {
+    return () => {
+      if (suppressMicClickTimerRef.current) {
+        clearTimeout(suppressMicClickTimerRef.current);
+        suppressMicClickTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const stopDictationSession = useCallback(() => {
+    isDictatingRef.current = false;
+    dictationStartingRef.current = false;
+    holdToTalkActiveRef.current = false;
+    holdPointerIdRef.current = null;
+    setIsHoldToTalkActive(false);
     setIsDictating(false);
     if (recordingTimerRef.current) {
       clearInterval(recordingTimerRef.current);
@@ -4474,20 +5251,17 @@ export const ChatTab: React.FC = () => {
       emptyErrorTimerRef.current = null;
     }, 2200);
 
-    try {
-      navigator.vibrate?.(12);
-    } catch {
-      // ignore if vibration is unsupported
-    }
+    haptics.warning();
 
     chatInputTextareaRef.current?.focus();
-  }, []);
+  }, [haptics]);
 
   const handleSend = () => {
     if (isChatLoading) return;
 
     if (isDictating) {
       // If the user taps Send while actively recording, stop recording and auto-send once final transcription completes
+      haptics.submit();
       sendAfterTranscribeRef.current = true;
       stopDictationSession();
       return;
@@ -4533,6 +5307,7 @@ export const ChatTab: React.FC = () => {
       triggerEmptyInputFeedback();
       return;
     }
+    haptics.submit();
     sendChatMessage(textToSend, activeAttachedIds);
   };
 
@@ -4546,15 +5321,16 @@ export const ChatTab: React.FC = () => {
   const liveRecognizedTextRef = useRef<string>("");
   const lastTranscribedTextRef = useRef<string>("");
 
-  // Instant Hybrid Voice Dictation:
+  // Instant Hybrid Voice Dictation (powers both Hold-to-Talk and quick-tap hands-free mode):
   // 1) Runs native Web Speech API (interimResults: true) in parallel for 0ms real-time word-by-word streaming
-  // 2) Runs 16kbps MediaRecorder + /api/gemini/transcribe (gemini-3.5-transcribe) for live audio visualizer & fallback
-  const toggleDictation = async () => {
-    if (isDictating) {
-      sendAfterTranscribeRef.current = false;
-      stopDictationSession();
+  // 2) Runs 16kbps MediaRecorder + /api/gemini/transcribe for live audio visualizer & fallback
+  const startDictationSession = async () => {
+    if (isDictatingRef.current || dictationStartingRef.current || isTranscribing) {
       return;
     }
+    dictationStartingRef.current = true;
+    holdCancelledBeforeMicReadyRef.current = false;
+    haptics.medium();
 
     // Stop Elon's TTS if he is currently speaking so the mic records the user cleanly
     if (speakingMsgId) {
@@ -4576,6 +5352,9 @@ export const ChatTab: React.FC = () => {
         : null;
 
     if (!canRecordMedia && !SpeechRecognition) {
+      dictationStartingRef.current = false;
+      holdToTalkActiveRef.current = false;
+      setIsHoldToTalkActive(false);
       showToast(
         locale === "pl"
           ? "Twoja przeglądarka nie wspiera nagrywania głosu."
@@ -4654,6 +5433,9 @@ export const ChatTab: React.FC = () => {
 
         recognition.onend = () => {
           if (!canRecordMedia) {
+            isDictatingRef.current = false;
+            holdToTalkActiveRef.current = false;
+            setIsHoldToTalkActive(false);
             setIsDictating(false);
             stopMicAnalyser();
             if (recordingTimerRef.current) {
@@ -4693,10 +5475,32 @@ export const ChatTab: React.FC = () => {
             sampleRate: 16000,
           },
         });
+
+        // If user already released Hold-to-Talk before microphone permission/stream resolved, release immediately
+        if (holdCancelledBeforeMicReadyRef.current) {
+          stream.getTracks().forEach((track) => track.stop());
+          dictationStartingRef.current = false;
+          if (recognitionRef.current) {
+            try {
+              recognitionRef.current.stop();
+            } catch {
+              // ignore
+            }
+            recognitionRef.current = null;
+          }
+          isDictatingRef.current = false;
+          holdToTalkActiveRef.current = false;
+          setIsHoldToTalkActive(false);
+          setIsDictating(false);
+          return;
+        }
+
         mediaStreamRef.current = stream;
         audioChunksRef.current = [];
         setRecordingSeconds(0);
+        isDictatingRef.current = true;
         setIsDictating(true);
+        dictationStartingRef.current = false;
         startMicAnalyser(stream);
 
         recordingTimerRef.current = setInterval(() => {
@@ -4825,8 +5629,14 @@ export const ChatTab: React.FC = () => {
         recorder.start(250);
         return;
       } catch {
+        dictationStartingRef.current = false;
+        if (holdCancelledBeforeMicReadyRef.current) {
+          stopDictationSession();
+          return;
+        }
         if (nativeRecognitionStarted) {
           setRecordingSeconds(0);
+          isDictatingRef.current = true;
           setIsDictating(true);
           recordingTimerRef.current = setInterval(() => {
             setRecordingSeconds((prev) => prev + 1);
@@ -4834,6 +5644,9 @@ export const ChatTab: React.FC = () => {
           return;
         }
         stopMediaStreams();
+        isDictatingRef.current = false;
+        holdToTalkActiveRef.current = false;
+        setIsHoldToTalkActive(false);
         setIsDictating(false);
         showToast(
           locale === "pl"
@@ -4846,14 +5659,161 @@ export const ChatTab: React.FC = () => {
       }
     }
 
+    dictationStartingRef.current = false;
+    if (holdCancelledBeforeMicReadyRef.current) {
+      stopDictationSession();
+      return;
+    }
+
     if (nativeRecognitionStarted) {
       setRecordingSeconds(0);
+      isDictatingRef.current = true;
       setIsDictating(true);
       recordingTimerRef.current = setInterval(() => {
         setRecordingSeconds((prev) => prev + 1);
       }, 1000);
     }
   };
+
+  const toggleDictation = async () => {
+    if (isDictatingRef.current || dictationStartingRef.current) {
+      haptics.press();
+      holdCancelledBeforeMicReadyRef.current = true;
+      sendAfterTranscribeRef.current = false;
+      stopDictationSession();
+      return;
+    }
+    await startDictationSession();
+  };
+
+  const armSuppressNextMicClick = useCallback(() => {
+    suppressNextMicClickRef.current = true;
+    if (suppressMicClickTimerRef.current) {
+      clearTimeout(suppressMicClickTimerRef.current);
+    }
+    suppressMicClickTimerRef.current = setTimeout(() => {
+      suppressNextMicClickRef.current = false;
+      suppressMicClickTimerRef.current = null;
+    }, 350);
+  }, []);
+
+  const finishHoldToTalk = useCallback(
+    (forceStop = false, pointerEvent?: React.PointerEvent<HTMLButtonElement>) => {
+      if (!holdToTalkActiveRef.current) return;
+
+      if (pointerEvent && holdPointerIdRef.current !== null) {
+        try {
+          if (pointerEvent.currentTarget.hasPointerCapture(holdPointerIdRef.current)) {
+            pointerEvent.currentTarget.releasePointerCapture(holdPointerIdRef.current);
+          }
+        } catch {
+          // ignore pointer capture errors
+        }
+      }
+
+      const heldMs = Date.now() - holdPressStartAtRef.current;
+      holdToTalkActiveRef.current = false;
+      holdPointerIdRef.current = null;
+      setIsHoldToTalkActive(false);
+      armSuppressNextMicClick();
+
+      // True Hold-to-Talk (>= 260ms) or forced cancel/blur: stop immediately and keep text in chat box
+      if (forceStop || heldMs >= 260) {
+        holdCancelledBeforeMicReadyRef.current = true;
+        sendAfterTranscribeRef.current = false;
+        haptics.press();
+        stopDictationSession();
+        chatInputTextareaRef.current?.focus();
+      }
+      // Short tap (< 260ms): remain in hands-free dictation mode until tapped again
+    },
+    [armSuppressNextMicClick, haptics, stopDictationSession]
+  );
+
+  const handleHoldToTalkPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (isTranscribing) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    // If already recording in hands-free mode, tapping stops it immediately
+    if (isDictatingRef.current || dictationStartingRef.current) {
+      armSuppressNextMicClick();
+      haptics.press();
+      holdCancelledBeforeMicReadyRef.current = true;
+      sendAfterTranscribeRef.current = false;
+      stopDictationSession();
+      chatInputTextareaRef.current?.focus();
+      return;
+    }
+
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture is unsupported
+    }
+
+    holdToTalkActiveRef.current = true;
+    holdPressStartAtRef.current = Date.now();
+    holdPointerIdRef.current = e.pointerId;
+    holdCancelledBeforeMicReadyRef.current = false;
+    setIsHoldToTalkActive(true);
+    armSuppressNextMicClick();
+    void startDictationSession();
+  };
+
+  const handleHoldToTalkKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if ((e.key !== " " && e.key !== "Enter") || e.repeat) return;
+    if (isTranscribing) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (isDictatingRef.current || dictationStartingRef.current) {
+      armSuppressNextMicClick();
+      haptics.press();
+      holdCancelledBeforeMicReadyRef.current = true;
+      sendAfterTranscribeRef.current = false;
+      stopDictationSession();
+      return;
+    }
+
+    holdToTalkActiveRef.current = true;
+    holdPressStartAtRef.current = Date.now();
+    holdPointerIdRef.current = null;
+    holdCancelledBeforeMicReadyRef.current = false;
+    setIsHoldToTalkActive(true);
+    armSuppressNextMicClick();
+    void startDictationSession();
+  };
+
+  const handleHoldToTalkKeyUp = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key !== " " && e.key !== "Enter") return;
+    e.preventDefault();
+    e.stopPropagation();
+    finishHoldToTalk(false);
+  };
+
+  // Ensure Hold-to-Talk never stays latched if browser window loses focus or tab hides mid-hold
+  useEffect(() => {
+    const handleWindowRelease = () => {
+      if (holdToTalkActiveRef.current) {
+        finishHoldToTalk(true);
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (document.hidden && holdToTalkActiveRef.current) {
+        finishHoldToTalk(true);
+      }
+    };
+    window.addEventListener("blur", handleWindowRelease);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      window.removeEventListener("blur", handleWindowRelease);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [finishHoldToTalk]);
 
   const totalExtractedCount = legalSummary.rights.length + legalSummary.deadlines.length;
 
@@ -6095,20 +7055,37 @@ export const ChatTab: React.FC = () => {
           onTouchMove={handleUserTouchMove}
           className="relative z-10 flex-1 min-h-0 overflow-y-auto px-4 py-3"
         >
-          <div ref={messagesContentRef} className="max-w-3xl mx-auto space-y-3.5 pb-2">
+          <motion.div
+            ref={messagesContentRef}
+            variants={chatMessageListVariants}
+            custom={prefersReducedMotion}
+            initial="hidden"
+            animate="visible"
+            className="max-w-3xl mx-auto space-y-3.5 pb-2 [overflow-anchor:none]"
+          >
           {/* Local randomized Elon greeting bubble shown ONLY on empty chat (never persisted or sent to AI) */}
-          {!hasUserMessages && (
-            <div className="flex flex-col items-start">
-              <div className="chat-bubble-elon max-w-[92%] sm:max-w-[85%] px-4 py-3.5 rounded-2xl shadow-xs">
-                <p
-                  lang={emptyGreetingRoll.lang}
-                  className="text-[15px] leading-[1.55] text-[var(--text-primary)] whitespace-pre-wrap break-words"
-                >
-                  {emptyChatGreetingText}
-                </p>
-              </div>
-            </div>
-          )}
+          <AnimatePresence initial={true}>
+            {!hasUserMessages && (
+              <motion.div
+                key="empty-chat-greeting"
+                variants={chatMessageItemVariants}
+                custom={{ isAI: true, staggerIndex: 0, reducedMotion: prefersReducedMotion }}
+                initial="hidden"
+                animate="visible"
+                exit="exit"
+                className="flex flex-col items-start"
+              >
+                <div className="chat-bubble-elon max-w-[92%] sm:max-w-[85%] px-4 py-3.5 rounded-2xl shadow-xs">
+                  <p
+                    lang={emptyGreetingRoll.lang}
+                    className="text-[15px] leading-[1.55] text-[var(--text-primary)] whitespace-pre-wrap break-words"
+                  >
+                    {emptyChatGreetingText}
+                  </p>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           {(() => {
             const renderChatMessageItem = (
@@ -6206,8 +7183,10 @@ export const ChatTab: React.FC = () => {
                       : "chat-bubble-user"
                   }`;
 
+              const staggerIndex = messageStaggerById[msg.id] ?? 0;
+
               return (
-                <div
+                <motion.div
                   key={msg.id}
                   ref={(el) => {
                     messageRefsMap.current[msg.id] = el;
@@ -6215,6 +7194,15 @@ export const ChatTab: React.FC = () => {
                       activeMessageRef.current = el;
                     }
                   }}
+                  variants={chatMessageItemVariants}
+                  custom={{
+                    isAI,
+                    staggerIndex,
+                    reducedMotion: prefersReducedMotion,
+                  }}
+                  initial="hidden"
+                  animate="visible"
+                  exit="exit"
                   className={`flex flex-col ${
                     isGroupedInsideCard ? "items-stretch" : isAI ? "items-start" : "items-end"
                   } gap-2.5 ${
@@ -6651,22 +7639,92 @@ export const ChatTab: React.FC = () => {
                           )}
                         </div>
 
-                        {/* Speed Adjustment Control */}
-                        <Tooltip
-                          side="top"
-                          content={t("speechSpeed")}
-                          hint="0.92x · 1.0x · 1.15x"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => handleCycleSpeed(cleanNativeMsgText, msg.id)}
-                            aria-label={`${t("speechSpeed")}: ${speechRate}x`}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-mono tabular-nums font-bold text-[#94A3B8] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        {/* Right Controls: Copy Advice & Speed Adjustment */}
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <Tooltip
+                            side="top"
+                            content={
+                              copiedMessageId === msg.id
+                                ? locale === "pl"
+                                  ? "Skopiowano do schowka"
+                                  : locale === "ro"
+                                  ? "Copiat în clipboard"
+                                  : "Copied to clipboard"
+                                : locale === "pl"
+                                ? "Kopiuj tekst porady prawnej"
+                                : locale === "ro"
+                                ? "Copiază textul sfatului juridic"
+                                : "Copy legal advice text"
+                            }
                           >
-                            <Gauge className="w-3.5 h-3.5 text-[#38B28B] shrink-0" />
-                            <span>{speechRate}x</span>
-                          </button>
-                        </Tooltip>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleCopyMessageText(msg.id, cleanNativeMsgText, true);
+                              }}
+                              aria-label={
+                                copiedMessageId === msg.id
+                                  ? locale === "pl"
+                                    ? "Skopiowano odpowiedź"
+                                    : locale === "ro"
+                                    ? "Răspuns copiat"
+                                    : "Copied response"
+                                  : locale === "pl"
+                                  ? "Kopiuj odpowiedź"
+                                  : locale === "ro"
+                                  ? "Copiază răspunsul"
+                                  : "Copy response"
+                              }
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                                copiedMessageId === msg.id
+                                  ? "bg-[#1D6852]/25 border-[#38B28B]/60 text-[#38B28B]"
+                                  : "bg-white/5 hover:bg-white/10 border-white/10 hover:border-[#38B28B]/40 text-[#94A3B8] hover:text-white"
+                              }`}
+                            >
+                              {copiedMessageId === msg.id ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5 text-[#38B28B] shrink-0" aria-hidden="true" />
+                                  <span>
+                                    {locale === "pl"
+                                      ? "Skopiowano"
+                                      : locale === "ro"
+                                      ? "Copiat"
+                                      : "Copied"}
+                                  </span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3.5 h-3.5 text-[#38B28B] shrink-0" aria-hidden="true" />
+                                  <span>
+                                    {locale === "pl"
+                                      ? "Kopiuj"
+                                      : locale === "ro"
+                                      ? "Copiază"
+                                      : "Copy"}
+                                  </span>
+                                </>
+                              )}
+                            </button>
+                          </Tooltip>
+
+                          {/* Speed Adjustment Control */}
+                          <Tooltip
+                            side="top"
+                            content={t("speechSpeed")}
+                            hint="0.92x · 1.0x · 1.15x"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleCycleSpeed(cleanNativeMsgText, msg.id)}
+                              aria-label={`${t("speechSpeed")}: ${speechRate}x`}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-mono tabular-nums font-bold text-[#94A3B8] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <Gauge className="w-3.5 h-3.5 text-[#38B28B] shrink-0" />
+                              <span>{speechRate}x</span>
+                            </button>
+                          </Tooltip>
+                        </div>
                       </div>
                     )}
 
@@ -6956,11 +8014,13 @@ export const ChatTab: React.FC = () => {
                       </div>
                     </div>
                   )}
-                </div>
+                </motion.div>
               );
             };
 
-            return chatMessageGroups.map((group, groupIdx) => {
+            return (
+              <AnimatePresence initial={true}>
+                {chatMessageGroups.map((group, groupIdx) => {
               if (group.items.length === 1 || group.isSystemGroup) {
                 const { msg, idx } = group.items[0];
                 return renderChatMessageItem(msg, idx, false);
@@ -7010,8 +8070,19 @@ export const ChatTab: React.FC = () => {
                   : `${group.items.length} msgs`;
 
               return (
-                <div
+                <motion.div
                   key={group.id}
+                  initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={
+                    prefersReducedMotion
+                      ? { duration: 0.14 }
+                      : {
+                          duration: 0.26,
+                          delay: Math.min(groupIdx, 5) * 0.045,
+                          ease: [0.22, 1, 0.36, 1],
+                        }
+                  }
                   className={`w-full rounded-2xl ${
                     isCollapsed ? "bg-[var(--bubble-elon)] backdrop-blur-[6px]" : "bg-transparent"
                   } border shadow-xs overflow-visible transition-all duration-300 ${
@@ -7135,29 +8206,52 @@ export const ChatTab: React.FC = () => {
                       </span>
                     </button>
                   ) : (
-                    <div className="divide-y divide-white/10">
-                      {group.items.map(({ msg, idx }) => renderChatMessageItem(msg, idx, true))}
-                    </div>
+                    <motion.div
+                      variants={chatMessageListVariants}
+                      custom={prefersReducedMotion}
+                      initial="hidden"
+                      animate="visible"
+                      className="divide-y divide-white/10"
+                    >
+                      <AnimatePresence initial={true}>
+                        {group.items.map(({ msg, idx }) => renderChatMessageItem(msg, idx, true))}
+                      </AnimatePresence>
+                    </motion.div>
                   )}
-                </div>
+                </motion.div>
               );
-            });
+            })}
+              </AnimatePresence>
+            );
           })()}
 
           {/* Loading Indicator before first stream chunk arrives */}
-          {isChatLoading && chatMessages[chatMessages.length - 1]?.role !== "assistant" && (
-            <div className="flex items-start">
-              <div className="chat-bubble-elon rounded-2xl px-4 py-3 text-sm text-[var(--text-secondary)] flex items-center gap-2 shadow-xs">
-                <span className="inline-block w-2 h-2 rounded-full bg-[#38B28B] animate-bounce"></span>
-                <span className="inline-block w-2 h-2 rounded-full bg-[#38B28B] animate-bounce [animation-delay:0.2s]"></span>
-                <span className="inline-block w-2 h-2 rounded-full bg-[#38B28B] animate-bounce [animation-delay:0.4s]"></span>
-                <span className="text-xs font-medium ml-1">Elon analizuje prawo pracy UK...</span>
-              </div>
-            </div>
-          )}
+          <AnimatePresence>
+            {isChatLoading && chatMessages[chatMessages.length - 1]?.role !== "assistant" && (
+              <motion.div
+                key="elon-typing-indicator"
+                initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 10, x: -6, scale: 0.97 }}
+                animate={{ opacity: 1, y: 0, x: 0, scale: 1 }}
+                exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -4, scale: 0.97 }}
+                transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                className="flex items-start"
+              >
+                <div className="chat-bubble-elon rounded-2xl px-4 py-3 text-sm text-[var(--text-secondary)] flex items-center gap-2 shadow-xs">
+                  <span className="inline-block w-2 h-2 rounded-full bg-[#38B28B] animate-bounce"></span>
+                  <span className="inline-block w-2 h-2 rounded-full bg-[#38B28B] animate-bounce [animation-delay:0.2s]"></span>
+                  <span className="inline-block w-2 h-2 rounded-full bg-[#38B28B] animate-bounce [animation-delay:0.4s]"></span>
+                  <span className="text-xs font-medium ml-1">Elon analizuje prawo pracy UK...</span>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
-            <div ref={messagesEndRef} />
-          </div>
+            <div
+              ref={messagesEndRef}
+              className="h-px w-full [overflow-anchor:auto]"
+              aria-hidden="true"
+            />
+          </motion.div>
         </div>
       </div>
 
@@ -7205,8 +8299,8 @@ export const ChatTab: React.FC = () => {
             </div>
           )}
 
-          {/* Real-Time Speech-to-Text Audio Level Visualizer Strip (Active during Voice Dictation / Transcription) */}
-          {(isDictating || isTranscribing) && (
+          {/* Real-Time Speech-to-Text Audio Level Visualizer Strip (Active during Hold-to-Talk / Voice Dictation / Transcription) */}
+          {(isDictating || isTranscribing || isHoldToTalkActive) && (
             <div
               role="status"
               aria-live="polite"
@@ -7235,7 +8329,7 @@ export const ChatTab: React.FC = () => {
                         : "bg-[#EF4444]/20 border-[#EF4444]/50 text-[#FCA5A5]"
                     }`}
                     style={
-                      isDictating
+                      isDictating || isHoldToTalkActive
                         ? {
                             transform: `scale(${(1 + Math.min(0.14, micRmsLevel / 650)).toFixed(3)})`,
                           }
@@ -7258,6 +8352,18 @@ export const ChatTab: React.FC = () => {
                             : locale === "ro"
                             ? "Se transcrie vocea..."
                             : "Converting speech to text..."
+                          : isHoldToTalkActive
+                          ? isVoiceDetected
+                            ? locale === "pl"
+                              ? "Trzymasz i mówisz — przechwytuję głos"
+                              : locale === "ro"
+                              ? "Ții apăsat — captez vocea"
+                              : "Holding to talk — capturing voice"
+                            : locale === "pl"
+                            ? "Trzymaj i mów — puść, aby zakończyć"
+                            : locale === "ro"
+                            ? "Ține apăsat — eliberează când termini"
+                            : "Hold to talk — release when done"
                           : isVoiceDetected
                           ? locale === "pl"
                             ? "Przechwytywanie głosu aktywne"
@@ -7291,18 +8397,24 @@ export const ChatTab: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Mobile quick stop button */}
-                {isDictating && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      sendAfterTranscribeRef.current = false;
-                      stopDictationSession();
-                    }}
-                    className="sm:hidden px-2.5 py-1 rounded-lg bg-[#EF4444]/20 hover:bg-[#EF4444]/30 border border-[#EF4444]/40 text-[#FCA5A5] text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    {t("stopListen")}
-                  </button>
+                {/* Mobile quick stop button (hands-free mode) or release cue (Hold-to-Talk) */}
+                {isHoldToTalkActive ? (
+                  <span className="sm:hidden px-2.5 py-1 rounded-lg bg-[#EF4444]/20 border border-[#EF4444]/40 text-[#FCA5A5] text-[11px] font-bold whitespace-nowrap shrink-0">
+                    {locale === "pl" ? "Puść, aby zakończyć" : locale === "ro" ? "Eliberează" : "Release to stop"}
+                  </span>
+                ) : (
+                  isDictating && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sendAfterTranscribeRef.current = false;
+                        stopDictationSession();
+                      }}
+                      className="sm:hidden px-2.5 py-1 rounded-lg bg-[#EF4444]/20 hover:bg-[#EF4444]/30 border border-[#EF4444]/40 text-[#FCA5A5] text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {t("stopListen")}
+                    </button>
+                  )
                 )}
               </div>
 
@@ -7339,63 +8451,143 @@ export const ChatTab: React.FC = () => {
               </div>
 
               {/* Right: Quick Action Controls */}
-              {isDictating && (
-                <div className="hidden sm:flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      sendAfterTranscribeRef.current = false;
-                      stopDictationSession();
-                    }}
-                    className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-[#EF4444]/20 border border-white/10 hover:border-[#EF4444]/40 text-[#F1F5F9] text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-                  >
-                    {t("stopListen")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSend}
-                    className="px-2.5 py-1.5 rounded-lg bg-[#1D6852] hover:bg-[#258066] text-white text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-                  >
-                    {locale === "pl" ? "Wyślij głos" : locale === "ro" ? "Trimite" : "Send voice"}
-                  </button>
+              {isHoldToTalkActive ? (
+                <div className="hidden sm:flex items-center shrink-0">
+                  <span className="px-2.5 py-1.5 rounded-lg bg-[#EF4444]/20 border border-[#EF4444]/40 text-[#FCA5A5] text-[11px] font-bold whitespace-nowrap">
+                    {locale === "pl" ? "Puść, aby zakończyć" : locale === "ro" ? "Eliberează pentru oprire" : "Release to stop"}
+                  </span>
                 </div>
+              ) : (
+                isDictating && (
+                  <div className="hidden sm:flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sendAfterTranscribeRef.current = false;
+                        stopDictationSession();
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-[#EF4444]/20 border border-white/10 hover:border-[#EF4444]/40 text-[#F1F5F9] text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                    >
+                      {t("stopListen")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSend}
+                      className="px-2.5 py-1.5 rounded-lg bg-[#1D6852] hover:bg-[#258066] text-white text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                    >
+                      {locale === "pl" ? "Wyślij głos" : locale === "ro" ? "Trimite" : "Send voice"}
+                    </button>
+                  </div>
+                )
               )}
             </div>
           )}
 
-          {/* Typing-only local keyword suggestions (appears ONLY after ~3 words typed & keyword match; zero AI calls) */}
-          {typingSuggestions.length > 0 && !isDictating && !isTranscribing && (
-            <div
-              role="region"
-              aria-label={
-                locale === "pl"
-                  ? "Podpowiedzi tematów"
-                  : locale === "ro"
-                  ? "Sugestii de subiecte"
-                  : "Topic suggestions"
-              }
-              className="flex items-center gap-1.5 overflow-x-auto py-0.5 no-scrollbar"
-            >
-              {typingSuggestions.slice(0, 4).map((suggestion) => (
-                <button
-                  key={suggestion}
-                  type="button"
-                  onClick={() => {
-                    setChatDraft(suggestion);
-                    setShowEmptyInputError(false);
-                    setIsInputInvalidShake(false);
-                    chatInputTextareaRef.current?.focus();
-                  }}
-                  className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-full border border-[#E2E8F0] dark:border-[#2C3847] hover:border-[#0D9488] dark:hover:border-[#2DD4BF] bg-[#FFFFFF] dark:bg-[#1E2732] text-[#1E293B] dark:text-[#F1F5F9] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-                >
-                  <span
-                    className="w-1.5 h-1.5 rounded-full bg-[#0D9488] dark:bg-[#2DD4BF] shrink-0"
-                    aria-hidden="true"
-                  />
-                  <span>{suggestion}</span>
-                </button>
-              ))}
-            </div>
+          {/* Typing-only local keyword suggestions OR context-adaptive horizontal quick-reply chips above input */}
+          {!isDictating && !isTranscribing && (
+            typingSuggestions.length > 0 ? (
+              <div
+                role="region"
+                aria-label={
+                  locale === "pl"
+                    ? "Podpowiedzi tematów"
+                    : locale === "ro"
+                    ? "Sugestii de subiecte"
+                    : "Topic suggestions"
+                }
+                className="flex items-center gap-1.5 overflow-x-auto py-0.5 no-scrollbar"
+              >
+                {typingSuggestions.slice(0, 4).map((suggestion) => (
+                  <button
+                    key={suggestion}
+                    type="button"
+                    onClick={() => {
+                      setChatDraft(suggestion);
+                      setShowEmptyInputError(false);
+                      setIsInputInvalidShake(false);
+                      chatInputTextareaRef.current?.focus();
+                    }}
+                    className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 py-1.5 rounded-full border border-[#E2E8F0] dark:border-[#2C3847] hover:border-[#0D9488] dark:hover:border-[#2DD4BF] bg-[#FFFFFF] dark:bg-[#1E2732] text-[#1E293B] dark:text-[#F1F5F9] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                  >
+                    <span
+                      className="w-1.5 h-1.5 rounded-full bg-[#0D9488] dark:bg-[#2DD4BF] shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>{suggestion}</span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div
+                role="region"
+                aria-label={
+                  locale === "pl"
+                    ? "Szybkie odpowiedzi kontekstowe"
+                    : locale === "ro"
+                    ? "Răspunsuri rapide contextuale"
+                    : "Contextual quick-reply suggestions"
+                }
+                className="flex items-center gap-1.5 overflow-x-auto py-0.5 no-scrollbar"
+              >
+                <AnimatePresence mode="popLayout" initial={false}>
+                  {contextualQuickReplyChips.map((chip, chipIdx) => {
+                    const ChipIcon =
+                      chip.icon === "calc"
+                        ? Calculator
+                        : chip.icon === "scale"
+                        ? Scale
+                        : chip.icon === "file"
+                        ? FileText
+                        : chip.icon === "clock"
+                        ? Clock
+                        : chip.icon === "heart"
+                        ? HeartPulse
+                        : chip.icon === "search"
+                        ? FileSearch
+                        : ShieldCheck;
+
+                    return (
+                      <motion.button
+                        key={chip.id}
+                        type="button"
+                        initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 4, scale: 0.96 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.95 }}
+                        transition={{
+                          duration: 0.18,
+                          delay: prefersReducedMotion ? 0 : Math.min(chipIdx, 4) * 0.03,
+                          ease: [0.22, 1, 0.36, 1],
+                        }}
+                        onClick={() => {
+                          setShowEmptyInputError(false);
+                          setIsInputInvalidShake(false);
+                          if (isChatLoading) {
+                            haptics.select();
+                            setChatDraft(chip.prompt);
+                            chatInputTextareaRef.current?.focus();
+                            return;
+                          }
+                          haptics.submit();
+                          isAutoScrollPinnedRef.current = true;
+                          setIsAutoScrollPinned(true);
+                          const docIdsToAttach = allowDocLibraryContext
+                            ? activeDocumentContext.docs.map((d) => d.id)
+                            : [];
+                          sendChatMessage(chip.prompt, docIdsToAttach);
+                        }}
+                        className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-full border border-[#E2E8F0] dark:border-[#2C3847] hover:border-[#0D9488] dark:hover:border-[#2DD4BF] bg-[#FFFFFF] dark:bg-[#1E2732] hover:bg-[#EEF5F2] dark:hover:bg-[#162C28] text-[#1E293B] dark:text-[#F1F5F9] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                      >
+                        <ChipIcon
+                          className="w-3.5 h-3.5 text-[#0D9488] dark:text-[#2DD4BF] shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>{chip.label}</span>
+                      </motion.button>
+                    );
+                  })}
+                </AnimatePresence>
+              </div>
+            )
           )}
 
           {/* Input Row: Rounded input (textarea + Mic/Clip/Camera inside right) + Circular Turquoise Send Button outside right */}
@@ -7479,41 +8671,83 @@ export const ChatTab: React.FC = () => {
                 </span>
               )}
 
-              {/* Inside right: Mic, Paperclip, Camera */}
+              {/* Inside right: Hold-to-Talk Mic, Paperclip, Camera */}
               <div className="flex items-center shrink-0">
                 <Tooltip
                   side="top"
                   content={
-                    isDictating
+                    isHoldToTalkActive
+                      ? locale === "pl"
+                        ? "Puść, aby zakończyć nagrywanie"
+                        : locale === "ro"
+                        ? "Eliberează pentru a opri"
+                        : "Release to stop talking"
+                      : isDictating
                       ? locale === "pl"
                         ? "Zatrzymaj nagrywanie"
                         : locale === "ro"
                         ? "Oprește înregistrarea"
                         : "Stop Voice Recording"
                       : locale === "pl"
-                      ? "Nagraj wiadomość głosem"
+                      ? "Przytrzymaj i mów (lub kliknij)"
                       : locale === "ro"
-                      ? "Dictează mesaj vocal"
-                      : "Dictate Message with Voice"
+                      ? "Ține apăsat și vorbește (sau apasă)"
+                      : "Hold to talk (or tap for hands-free)"
                   }
                 >
                   <button
                     type="button"
-                    onMouseDown={(e) => {
+                    onPointerDown={handleHoldToTalkPointerDown}
+                    onPointerUp={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
+                      finishHoldToTalk(false, e);
                     }}
+                    onPointerCancel={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      finishHoldToTalk(true, e);
+                    }}
+                    onKeyDown={handleHoldToTalkKeyDown}
+                    onKeyUp={handleHoldToTalkKeyUp}
+                    onContextMenu={(e) => e.preventDefault()}
                     onClick={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
-                      toggleDictation();
+                      if (suppressNextMicClickRef.current) {
+                        suppressNextMicClickRef.current = false;
+                        return;
+                      }
+                      void toggleDictation();
                     }}
-                    aria-pressed={isDictating}
-                    aria-label={isDictating ? "Stop recording" : "Voice dictation"}
-                    className={`flex items-center justify-center gap-1 min-h-[44px] h-11 ${
-                      isDictating ? "px-2.5" : "min-w-[44px] w-11"
+                    aria-pressed={isDictating || isHoldToTalkActive}
+                    aria-label={
+                      isHoldToTalkActive
+                        ? locale === "pl"
+                          ? "Puść, aby zakończyć mówienie"
+                          : locale === "ro"
+                          ? "Eliberează pentru a opri dictarea"
+                          : "Release to stop talking"
+                        : isDictating
+                        ? locale === "pl"
+                          ? "Zatrzymaj nagrywanie"
+                          : locale === "ro"
+                          ? "Oprește înregistrarea"
+                          : "Stop recording"
+                        : locale === "pl"
+                        ? "Przytrzymaj i mów"
+                        : locale === "ro"
+                        ? "Ține apăsat pentru a vorbi"
+                        : "Hold to talk"
+                    }
+                    className={`flex items-center justify-center gap-1.5 min-h-[44px] h-11 touch-none select-none ${
+                      isDictating || isHoldToTalkActive
+                        ? "px-3"
+                        : "min-w-[44px] px-2.5 sm:px-3"
                     } rounded-full transition-all shrink-0 cursor-pointer ${
-                      isDictating
+                      isHoldToTalkActive
+                        ? "bg-[#EF4444] text-white ring-4 ring-[#EF4444]/30 shadow-[0_0_16px_rgba(239,68,68,0.5)] scale-[1.03]"
+                        : isDictating
                         ? "bg-[#EF4444] text-white shadow-[0_0_12px_rgba(239,68,68,0.45)]"
                         : isTranscribing
                         ? "bg-[#F59E42]/20 text-[#F59E42] dark:text-[#FBB063]"
@@ -7522,6 +8756,27 @@ export const ChatTab: React.FC = () => {
                   >
                     {isTranscribing ? (
                       <RefreshCw className="w-[18px] h-[18px] animate-spin" />
+                    ) : isHoldToTalkActive ? (
+                      <>
+                        <Mic className="w-[18px] h-[18px] shrink-0 animate-pulse" />
+                        <span className="inline-flex items-end gap-0.5 h-3.5" aria-hidden="true">
+                          {[6, 9, 12].map((barIdx, i) => (
+                            <span
+                              key={i}
+                              style={{
+                                transform: `scaleY(${Math.max(0.22, micAudioLevels[barIdx] || 0.22)})`,
+                              }}
+                              className="w-0.5 h-3.5 rounded-full bg-white stt-mic-bar-bottom"
+                            />
+                          ))}
+                        </span>
+                        <span className="hidden sm:inline text-[11px] font-bold tracking-tight whitespace-nowrap">
+                          {locale === "pl" ? "Puść" : locale === "ro" ? "Eliberează" : "Release"}
+                        </span>
+                        <span className="text-[11px] font-mono tabular-nums font-extrabold">
+                          0:{String(recordingSeconds).padStart(2, "0")}
+                        </span>
+                      </>
                     ) : isDictating ? (
                       <>
                         <MicOff className="w-[18px] h-[18px] shrink-0" />
@@ -7541,7 +8796,12 @@ export const ChatTab: React.FC = () => {
                         </span>
                       </>
                     ) : (
-                      <Mic className="w-[18px] h-[18px]" />
+                      <>
+                        <Mic className="w-[18px] h-[18px] shrink-0" />
+                        <span className="hidden sm:inline text-[11px] font-semibold tracking-tight whitespace-nowrap">
+                          {locale === "pl" ? "Mów" : locale === "ro" ? "Vorbește" : "Hold"}
+                        </span>
+                      </>
                     )}
                   </button>
                 </Tooltip>
@@ -8557,22 +9817,29 @@ export const ChatTab: React.FC = () => {
                 type="button"
                 role="menuitem"
                 onClick={() => {
-                  navigator.clipboard?.writeText(cleanCopyText);
                   setBubbleContextMenu(null);
-                  showToast(
-                    locale === "pl"
-                      ? "Skopiowano tekst wiadomości do schowka."
-                      : locale === "ro"
-                      ? "Textul mesajului a fost copiat."
-                      : "Copied message text to clipboard."
+                  void handleCopyMessageText(
+                    targetMsg.id,
+                    cleanCopyText,
+                    targetMsg.role === "assistant"
                   );
                 }}
                 className="w-full px-2.5 py-2 rounded-xl hover:bg-white/10 text-left text-xs font-semibold text-[#F1F5F9] flex items-center gap-2.5 transition-colors cursor-pointer"
               >
-                <Copy className="w-3.5 h-3.5 text-[#38B28B] shrink-0" aria-hidden="true" />
+                {copiedMessageId === targetMsg.id ? (
+                  <Check className="w-3.5 h-3.5 text-[#38B28B] shrink-0" aria-hidden="true" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5 text-[#38B28B] shrink-0" aria-hidden="true" />
+                )}
                 <span>
-                  {locale === "pl"
-                    ? "Kopiuj tekst"
+                  {copiedMessageId === targetMsg.id
+                    ? locale === "pl"
+                      ? "Skopiowano"
+                      : locale === "ro"
+                      ? "Copiat"
+                      : "Copied"
+                    : locale === "pl"
+                    ? "Kopiuj poradę"
                     : locale === "ro"
                     ? "Copiază textul"
                     : "Copy text"}

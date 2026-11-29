@@ -16,6 +16,7 @@ import {
 } from "../utils/caseBoxStorage";
 import { CaseDocumentBoxesSection } from "./CaseDocumentBoxesSection";
 import { WorkplaceCase, Locale } from "../types";
+import { triggerHaptic } from "../utils/haptics";
 import {
   Briefcase,
   Plus,
@@ -758,11 +759,7 @@ export const CasesTab: React.FC = () => {
             longPressTimerRef.current = setTimeout(() => {
               longPressTriggeredRef.current = true;
               setPreviewCaseId(c.id);
-              try {
-                navigator.vibrate?.(15);
-              } catch {
-                // ignore
-              }
+              triggerHaptic("medium");
             }, 420);
           }}
           onPointerMove={(e) => {

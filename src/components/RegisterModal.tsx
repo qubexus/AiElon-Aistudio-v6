@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from "react";
 import { useApp } from "../context/AppContext";
-import { X, UserPlus, Mail, Lock, User, AlertCircle } from "lucide-react";
+import { useAuth } from "../context/AuthContext";
+import { USER_ACCOUNT_LIMITS } from "../firebase";
+import { X, UserCheck, Mail, User, AlertCircle, Loader2, LogOut } from "lucide-react";
 
 export const RegisterModal: React.FC = () => {
   const {
@@ -12,51 +14,54 @@ export const RegisterModal: React.FC = () => {
     locale,
     showToast,
   } = useApp();
+  const {
+    firebaseUser,
+    authLoading,
+    signInWithGoogle,
+    updateAccountProfile,
+    signOutGoogle,
+  } = useAuth();
 
   const [fullName, setFullName] = useState(user.fullName || "");
-  const [email, setEmail] = useState(user.email || "");
-  const [password, setPassword] = useState("");
   const [acceptedTerms, setAcceptedTerms] = useState(Boolean(user.acceptedTermsAt));
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
 
   useEffect(() => {
     if (isRegisterModalOpen) {
-      setFullName(user.fullName || "");
-      setEmail(user.email || "");
-      setPassword("");
+      setFullName(user.fullName || firebaseUser?.displayName || "");
       setAcceptedTerms(Boolean(user.acceptedTermsAt));
       setErrorMsg(null);
     }
-  }, [isRegisterModalOpen, user.fullName, user.email, user.acceptedTermsAt]);
+  }, [isRegisterModalOpen, user.fullName, user.acceptedTermsAt, firebaseUser?.displayName]);
 
   if (!isRegisterModalOpen) return null;
 
   const copy = {
     title:
       locale === "pl"
-        ? "Rejestracja konta Ask Elon"
+        ? "Konto Google · Ask Elon"
         : locale === "ro"
-        ? "Înregistrare cont Ask Elon"
-        : "Create Ask Elon Account",
+        ? "Cont Google · Ask Elon"
+        : "Google Account · Ask Elon",
     subtitle:
       locale === "pl"
-        ? "Utwórz konto członkowskie (£9.99/mies., bez planu darmowego)"
+        ? "Twoje konto jest połączone i chronione przez Google Sign-In"
         : locale === "ro"
-        ? "Creează cont de membru (£9.99/lună, fără plan gratuit)"
-        : "Create your membership account (£9.99/month, no free plan)",
+        ? "Contul tău este conectat și securizat prin Google Sign-In"
+        : "Your workspace profile is synced with Google Sign-In",
     nameLabel:
       locale === "pl"
         ? "Imię i nazwisko"
         : locale === "ro"
         ? "Nume și prenume"
-        : "Full Name",
-    emailLabel: "Email",
-    passwordLabel:
+        : "Display Name",
+    emailLabel:
       locale === "pl"
-        ? "Hasło (min. 8 znaków)"
+        ? "Zweryfikowany adres Google"
         : locale === "ro"
-        ? "Parolă (min. 8 caractere)"
-        : "Password (min. 8 characters)",
+        ? "Email Google verificat"
+        : "Verified Google Email",
     acceptLabel:
       locale === "pl"
         ? "Akceptuję Regulamin i Politykę Prywatności"
@@ -71,10 +76,22 @@ export const RegisterModal: React.FC = () => {
         : "Read Terms & Privacy Notice",
     submitBtn:
       locale === "pl"
-        ? "Zarejestruj konto"
+        ? "Zapisz dane konta"
         : locale === "ro"
-        ? "Înregistrează contul"
-        : "Register Account",
+        ? "Salvează datele contului"
+        : "Save Account Details",
+    switchGoogleBtn:
+      locale === "pl"
+        ? "Przełącz konto Google"
+        : locale === "ro"
+        ? "Schimbă contul Google"
+        : "Switch Google Account",
+    signOutBtn:
+      locale === "pl"
+        ? "Wyloguj się"
+        : locale === "ro"
+        ? "Deconectare"
+        : "Sign Out",
     errorRequiredTerms:
       locale === "pl"
         ? "Musisz zaakceptować Regulamin i Politykę Prywatności."
@@ -83,23 +100,24 @@ export const RegisterModal: React.FC = () => {
         : "You must accept the Terms and Privacy Notice to continue.",
     errorFields:
       locale === "pl"
-        ? "Podaj imię i nazwisko, poprawny adres e-mail oraz hasło (min. 8 znaków)."
+        ? "Podaj imię i nazwisko (1–120 znaków)."
         : locale === "ro"
-        ? "Completează numele, adresa de email și o parolă de cel puțin 8 caractere."
-        : "Please enter your full name, a valid email address, and a password (8+ characters).",
+        ? "Completează numele (1–120 caractere)."
+        : "Please enter your display name (1–120 characters).",
     successToast:
       locale === "pl"
-        ? "Konto zostało zapisane i połączone z profilem."
+        ? "Dane konta zostały zsynchronizowane."
         : locale === "ro"
-        ? "Contul a fost salvat și sincronizat cu profilul."
-        : "Account registered and synced to your profile.",
+        ? "Datele contului au fost sincronizate."
+        : "Account profile synced.",
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
 
-    if (!fullName.trim() || !email.includes("@") || password.trim().length < 8) {
+    const trimmedName = fullName.trim();
+    if (!trimmedName || trimmedName.length > USER_ACCOUNT_LIMITS.DISPLAY_NAME_MAX) {
       setErrorMsg(copy.errorFields);
       return;
     }
@@ -109,14 +127,43 @@ export const RegisterModal: React.FC = () => {
       return;
     }
 
-    updateUser({
-      fullName: fullName.trim(),
-      email: email.trim(),
-      onboarded: true,
-      acceptedTermsAt: new Date().toISOString(),
-    });
-    setIsRegisterModalOpen(false);
-    showToast(copy.successToast);
+    setIsSaving(true);
+    try {
+      const termsIso = user.acceptedTermsAt || new Date().toISOString();
+      if (firebaseUser) {
+        await updateAccountProfile({
+          displayName: trimmedName,
+          locale,
+          acceptedTermsAt: termsIso,
+        });
+      }
+      updateUser({
+        fullName: trimmedName,
+        onboarded: true,
+        acceptedTermsAt: termsIso,
+      });
+      setIsRegisterModalOpen(false);
+      showToast(copy.successToast);
+    } catch {
+      setErrorMsg(
+        locale === "pl"
+          ? "Nie udało się zapisać zmian profilu."
+          : locale === "ro"
+          ? "Nu s-au putut salva modificările."
+          : "Could not save account updates."
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleSwitchGoogle = async () => {
+    setErrorMsg(null);
+    const res = await signInWithGoogle(locale);
+    if (res.success) {
+      setIsRegisterModalOpen(false);
+      showToast(copy.successToast);
+    }
   };
 
   return (
@@ -133,9 +180,18 @@ export const RegisterModal: React.FC = () => {
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-[#0F766E]/15 dark:bg-[#2DD4BF]/15 border border-[#0D9488]/30 dark:border-[#2DD4BF]/30 flex items-center justify-center text-[#0F766E] dark:text-[#2DD4BF] shrink-0">
-              <UserPlus className="w-5 h-5" />
-            </div>
+            {user.photoUrl ? (
+              <img
+                src={user.photoUrl}
+                alt={user.fullName || "Google account"}
+                referrerPolicy="no-referrer"
+                className="w-10 h-10 rounded-full object-cover border border-[#0D9488]/40 shrink-0"
+              />
+            ) : (
+              <div className="w-10 h-10 rounded-xl bg-[#0F766E]/15 dark:bg-[#2DD4BF]/15 border border-[#0D9488]/30 dark:border-[#2DD4BF]/30 flex items-center justify-center text-[#0F766E] dark:text-[#2DD4BF] shrink-0">
+                <UserCheck className="w-5 h-5" />
+              </div>
+            )}
             <div className="min-w-0">
               <h2
                 id="register-modal-title"
@@ -162,6 +218,21 @@ export const RegisterModal: React.FC = () => {
         <form onSubmit={handleSubmit} className="space-y-3.5">
           <div>
             <label className="block text-xs font-semibold text-[#64748B] dark:text-[#94A3B8] mb-1">
+              {copy.emailLabel}
+            </label>
+            <div className="relative">
+              <Mail className="w-4 h-4 text-[#64748B] dark:text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="email"
+                readOnly
+                value={firebaseUser?.email || user.email || ""}
+                className="w-full rounded-xl bg-slate-100 dark:bg-[#141B23]/70 border border-[#E2E8F0] dark:border-[#2C3847] pl-9 pr-3 py-2.5 text-xs text-[#64748B] dark:text-[#94A3B8] focus:outline-none cursor-not-allowed"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#64748B] dark:text-[#94A3B8] mb-1">
               {copy.nameLabel}
             </label>
             <div className="relative">
@@ -169,44 +240,10 @@ export const RegisterModal: React.FC = () => {
               <input
                 type="text"
                 required
+                maxLength={USER_ACCOUNT_LIMITS.DISPLAY_NAME_MAX}
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
                 placeholder="Jan Kowalski"
-                className="w-full rounded-xl bg-[#F8FAFC] dark:bg-[#141B23] border border-[#E2E8F0] dark:border-[#2C3847] focus:border-[#0D9488] dark:focus:border-[#2DD4BF] pl-9 pr-3 py-2.5 text-xs text-[#1E293B] dark:text-[#F1F5F9] focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-[#64748B] dark:text-[#94A3B8] mb-1">
-              {copy.emailLabel}
-            </label>
-            <div className="relative">
-              <Mail className="w-4 h-4 text-[#64748B] dark:text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="name@example.com"
-                className="w-full rounded-xl bg-[#F8FAFC] dark:bg-[#141B23] border border-[#E2E8F0] dark:border-[#2C3847] focus:border-[#0D9488] dark:focus:border-[#2DD4BF] pl-9 pr-3 py-2.5 text-xs text-[#1E293B] dark:text-[#F1F5F9] focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-[#64748B] dark:text-[#94A3B8] mb-1">
-              {copy.passwordLabel}
-            </label>
-            <div className="relative">
-              <Lock className="w-4 h-4 text-[#64748B] dark:text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="password"
-                required
-                minLength={8}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
                 className="w-full rounded-xl bg-[#F8FAFC] dark:bg-[#141B23] border border-[#E2E8F0] dark:border-[#2C3847] focus:border-[#0D9488] dark:focus:border-[#2DD4BF] pl-9 pr-3 py-2.5 text-xs text-[#1E293B] dark:text-[#F1F5F9] focus:outline-none"
               />
             </div>
@@ -248,10 +285,35 @@ export const RegisterModal: React.FC = () => {
 
           <button
             type="submit"
-            className="w-full py-3 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D9488] dark:bg-[#2DD4BF] text-white dark:text-[#141B23] text-xs font-extrabold transition-colors shadow-md cursor-pointer"
+            disabled={isSaving || authLoading}
+            className="w-full py-3 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D9488] dark:bg-[#2DD4BF] text-white dark:text-[#141B23] text-xs font-extrabold transition-colors shadow-md cursor-pointer disabled:opacity-60 flex items-center justify-center gap-2"
           >
-            {copy.submitBtn}
+            {isSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            <span>{copy.submitBtn}</span>
           </button>
+
+          <div className="pt-2 border-t border-[#E2E8F0] dark:border-[#2C3847] grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={authLoading}
+              onClick={handleSwitchGoogle}
+              className="py-2.5 px-3 rounded-xl bg-slate-100 dark:bg-[#141B23] hover:bg-slate-200 dark:hover:bg-[#263241] border border-[#E2E8F0] dark:border-[#2C3847] text-xs font-semibold text-[#1E293B] dark:text-[#F1F5F9] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              {copy.switchGoogleBtn}
+            </button>
+            <button
+              type="button"
+              disabled={authLoading}
+              onClick={async () => {
+                setIsRegisterModalOpen(false);
+                await signOutGoogle();
+              }}
+              className="py-2.5 px-3 rounded-xl bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-xs font-semibold text-red-600 dark:text-[#F87171] transition-colors cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
+            >
+              <LogOut className="w-3.5 h-3.5 shrink-0" />
+              <span>{copy.signOutBtn}</span>
+            </button>
+          </div>
         </form>
       </div>
     </div>

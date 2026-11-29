@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { AskElonShieldLogo } from "./AskElonShieldLogo";
 import { Tooltip } from "./Tooltip";
+import { triggerHaptic } from "../utils/haptics";
 
 const RADIAL_ONBOARDING_STORAGE_KEY = "ask_elon_radial_onboarding_seen_v1";
 const BOTTOM_BANNER_DISMISS_KEY = "ask-elon/bottom-banner/dismissed/v1";
@@ -553,11 +554,7 @@ export const NavigationTabs: React.FC = () => {
                     measureRobotCenter();
                     setIsQuickActionsOpen(true);
                     triggerRobotReaction("thinking", 1800);
-                    try {
-                      navigator.vibrate?.(18);
-                    } catch {
-                      // Ignore if vibration unsupported
-                    }
+                    triggerHaptic("medium");
                   }, 420);
                 }}
                 onPointerMove={(e) => {

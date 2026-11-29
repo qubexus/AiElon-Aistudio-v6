@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from "react";
 import { useApp } from "../context/AppContext";
+import { useAuth } from "../context/AuthContext";
 import {
   LegalTemplate,
   Locale,
@@ -148,6 +149,7 @@ export const MenuDrawer: React.FC = () => {
     syncPendingActionsNow,
     enqueueSampleOfflineAction,
   } = useApp();
+  const { signOutGoogle } = useAuth();
 
   const [drawerTab, setDrawerTab] = useState<DrawerTabType>("menu");
   const [selectedElonTopic, setSelectedElonTopic] = useState<ElonTopicId>("ALL");
@@ -869,8 +871,17 @@ export const MenuDrawer: React.FC = () => {
             {/* User Account Card */}
             <div className="rounded-2xl bg-gradient-to-r from-[#0B2948] to-[#081E36] border border-[#1E436E]/80 p-4 shadow-lg">
               <div className="flex items-center gap-3.5">
-                <div className="w-14 h-14 rounded-full bg-[#1D6852] border-2 border-[#D97724] flex items-center justify-center font-black text-lg text-white shrink-0 shadow-md">
-                  {initials}
+                <div className="w-14 h-14 rounded-full bg-[#1D6852] border-2 border-[#D97724] flex items-center justify-center font-black text-lg text-white shrink-0 shadow-md overflow-hidden">
+                  {user.photoUrl ? (
+                    <img
+                      src={user.photoUrl}
+                      alt={user.fullName || "Google account"}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    initials
+                  )}
                 </div>
                 <div className="min-w-0">
                   <h3 className="text-base sm:text-lg font-extrabold text-white truncate leading-snug">
@@ -1935,7 +1946,10 @@ export const MenuDrawer: React.FC = () => {
               {/* Wyloguj i wyczyść dane z urządzenia */}
               <button
                 type="button"
-                onClick={logoutAndClearDevice}
+                onClick={async () => {
+                  logoutAndClearDevice();
+                  await signOutGoogle();
+                }}
                 className="w-full flex items-center justify-between px-3.5 py-3 rounded-2xl text-left hover:bg-[#EF4444]/10 transition-all cursor-pointer"
               >
                 <div className="flex items-center gap-3.5 min-w-0">

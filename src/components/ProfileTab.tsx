@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useApp } from "../context/AppContext";
+import { useAuth } from "../context/AuthContext";
 import {
   User,
   FileCheck,
@@ -72,6 +73,7 @@ export const ProfileTab: React.FC = () => {
     locale,
     t,
   } = useApp();
+  const { signOutGoogle } = useAuth();
 
   // Form states for user details
   const [fullName, setFullName] = useState(user.fullName);
@@ -1557,7 +1559,10 @@ export const ProfileTab: React.FC = () => {
 
               <button
                 type="button"
-                onClick={logoutAndClearDevice}
+                onClick={async () => {
+                  logoutAndClearDevice();
+                  await signOutGoogle();
+                }}
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-600 dark:text-[#F87171] text-xs font-extrabold transition-colors cursor-pointer"
               >
                 <LogOut className="w-4 h-4 shrink-0" />

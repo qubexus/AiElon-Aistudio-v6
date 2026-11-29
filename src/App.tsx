@@ -1,5 +1,11 @@
-import React from "react";
+import React, { useEffect } from "react";
+import { Loader2 } from "lucide-react";
 import { AppProvider, useApp } from "./context/AppContext";
+import { AuthProvider, useAuth } from "./context/AuthContext";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { useHaptics } from "./hooks/useHaptics";
+import { AuthPage } from "./components/AuthPage";
+import { AskElonShieldLogo } from "./components/AskElonShieldLogo";
 import { Header } from "./components/Header";
 import { NavigationTabs } from "./components/NavigationTabs";
 import { ChatTab } from "./components/ChatTab";
@@ -23,8 +29,87 @@ import { RegisterModal } from "./components/RegisterModal";
 import { Toast } from "./components/Toast";
 
 const AppContent: React.FC = () => {
-  const { activeTab, lastNonChatTab, t } = useApp();
+  const { activeTab, lastNonChatTab, t, user, updateUser } = useApp();
+  const { firebaseUser, accountDoc, authReady } = useAuth();
   const backgroundTab = activeTab === "chat" ? lastNonChatTab : activeTab;
+
+  useHaptics({ bindGlobal: true });
+
+  // Synchronize authenticated Google account & Firestore profile into workspace UserProfile
+  useEffect(() => {
+    if (!firebaseUser) return;
+
+    const syncedName =
+      accountDoc?.displayName ||
+      firebaseUser.displayName ||
+      firebaseUser.email?.split("@")[0] ||
+      user.fullName;
+    const syncedEmail = accountDoc?.email || firebaseUser.email || user.email;
+    const syncedPhoto = accountDoc?.photoUrl || firebaseUser.photoURL || undefined;
+    const syncedAccountId = `AE-${firebaseUser.uid.slice(0, 8).toUpperCase()}`;
+    const syncedRole: "user" | "admin" = accountDoc?.role === "admin" ? "admin" : user.role;
+    const syncedTermsAt = accountDoc?.acceptedTermsAt || user.acceptedTermsAt;
+
+    const needsSync =
+      user.id !== firebaseUser.uid ||
+      user.email !== syncedEmail ||
+      (syncedName && user.fullName !== syncedName) ||
+      user.photoUrl !== syncedPhoto ||
+      user.accountId !== syncedAccountId ||
+      user.authProvider !== "google" ||
+      user.role !== syncedRole ||
+      (syncedTermsAt && user.acceptedTermsAt !== syncedTermsAt) ||
+      !user.onboarded;
+
+    if (needsSync) {
+      updateUser({
+        id: firebaseUser.uid,
+        accountId: syncedAccountId,
+        fullName: syncedName || user.fullName,
+        email: syncedEmail,
+        photoUrl: syncedPhoto,
+        authProvider: "google",
+        role: syncedRole,
+        onboarded: true,
+        acceptedTermsAt: syncedTermsAt,
+      });
+    }
+  }, [
+    firebaseUser,
+    accountDoc,
+    user.id,
+    user.email,
+    user.fullName,
+    user.photoUrl,
+    user.accountId,
+    user.authProvider,
+    user.role,
+    user.acceptedTermsAt,
+    user.onboarded,
+    updateUser,
+  ]);
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#141B23] text-[#1E293B] dark:text-[#F1F5F9] flex flex-col items-center justify-center gap-4 p-6">
+        <AskElonShieldLogo className="w-12 h-12" />
+        <div className="flex items-center gap-2 text-sm font-semibold text-[#64748B] dark:text-[#94A3B8]">
+          <Loader2 className="w-4 h-4 animate-spin text-[#0F766E] dark:text-[#2DD4BF]" />
+          <span>Loading Ask Elon...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!firebaseUser) {
+    return (
+      <>
+        <AuthPage />
+        <TermsPrivacyModal />
+        <Toast />
+      </>
+    );
+  }
 
   return (
     <div className="min-h-screen pb-28 sm:pb-32 bg-[#F8FAFC] dark:bg-[#141B23] text-[#1E293B] dark:text-[#F1F5F9] flex flex-col font-sans selection:bg-[#2E6F57] selection:text-white transition-colors duration-200">
@@ -75,8 +160,12 @@ const AppContent: React.FC = () => {
 
 export default function App() {
   return (
-    <AppProvider>
-      <AppContent />
-    </AppProvider>
+    <ErrorBoundary>
+      <AuthProvider>
+        <AppProvider>
+          <AppContent />
+        </AppProvider>
+      </AuthProvider>
+    </ErrorBoundary>
   );
 }

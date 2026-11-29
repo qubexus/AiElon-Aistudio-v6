@@ -28,6 +28,7 @@ import {
   DocumentCategoryTag
 } from "../types";
 import { mapCategoryTagToDocType, getDefaultCategoryTagForType } from "../utils/documentClassifier";
+import { triggerHaptic } from "../utils/haptics";
 import {
   defaultTemplates,
   extractProfileUpdatesFromChat,
@@ -234,6 +235,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [activeTab, setActiveTabState] = useState<TabType>("chat");
   const [lastNonChatTab, setLastNonChatTab] = useState<TabType>("cases");
   const setActiveTab = useCallback((tab: TabType) => {
+    triggerHaptic("selection");
     if (tab !== "chat") {
       setLastNonChatTab(tab);
     }
@@ -305,10 +307,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
   );
   const [isLetterDrafting, setIsLetterDrafting] = useState<boolean>(false);
-  const [chatDraft, setChatDraftState] = useState<string>(() => {
-    storage.saveChatDraft("");
-    return "";
-  });
+  const [chatDraft, setChatDraftState] = useState<string>(storage.loadChatDraft);
   const [savedLetterDraft, setSavedLetterDraftState] = useState<SavedLetterDraft | null>(storage.loadLetterDraft);
 
   // Offline Settings & Pending Actions Queue State
@@ -517,6 +516,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const setChatDraft = useCallback((draft: string) => {
     setChatDraftState(draft);
     storage.saveChatDraft(draft);
+  }, []);
+
+  // Keep chat input draft persisted in localStorage and synchronized across tabs/navigation
+  useEffect(() => {
+    storage.saveChatDraft(chatDraft);
+  }, [chatDraft]);
+
+  useEffect(() => {
+    const handleDraftStorageSync = (e: StorageEvent) => {
+      if (e.key === "ask_elon_chat_draft") {
+        setChatDraftState(e.newValue ?? "");
+      }
+    };
+    window.addEventListener("storage", handleDraftStorageSync);
+    return () => window.removeEventListener("storage", handleDraftStorageSync);
   }, []);
 
   const saveCurrentLetterDraft = useCallback((draft: SavedLetterDraft | null) => {
@@ -1060,6 +1074,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const updated = [created, ...cases];
     setCasesState(updated);
     storage.saveCases(updated);
+    triggerHaptic("success");
 
     // Increment formalCasesCount in analytics
     setAdminUsersState((prevUsers) => {
@@ -1187,6 +1202,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const saveSentLetter = (letterData: Omit<SentLetter, "id" | "date">, silent: boolean = false) => {
+    if (!silent) triggerHaptic("success");
     const classified = classifySentLetter(letterData);
     setSentLettersState((prev) => {
       // Avoid duplicate saves if identical content is already at the top
@@ -1516,6 +1532,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     // If offline or simulated offline, queue the message locally for auto-sync
     if (!isOnline) {
+      triggerHaptic("warning");
       const queuedUserMsg: ChatMessage = {
         id: `msg_${Date.now()}`,
         role: "user",
@@ -1530,6 +1547,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       showToast(t("netLostDuringChatToast"));
       return;
     }
+    triggerHaptic("medium");
 
     const userMsg: ChatMessage = {
       id: `msg_${Date.now()}`,
@@ -1793,6 +1811,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const clearChatMessages = () => {
+    triggerHaptic("heavy");
     // 1. Archive current unsaved conversation before resetting
     archiveConversationToUnsavedHistory(activeUnsavedChatId, chatMessages, chatDraft);
 
