@@ -72,7 +72,7 @@ function getNormalizedAppUrl(): string {
 function validateStripeTestConfig(): StripeTestEnvStatus {
   const secretKey = (process.env.STRIPE_SECRET_KEY || "").trim();
   const webhookSecret = (process.env.STRIPE_WEBHOOK_SECRET || "").trim();
-  const priceId = (process.env.STRIPE_PRICE_ID || "").trim();
+  const priceId = (process.env.STRIPE_PRICE_ID || "").replace(/\s+/g, "");
   const appUrl = getNormalizedAppUrl();
 
   if (!secretKey) {
@@ -124,6 +124,95 @@ function getStripeTestClient(): { stripe: Stripe | null; error?: string } {
   cachedStripeKeyFingerprint = fingerprint;
   cachedStripeClient = new Stripe(secretKey);
   return { stripe: cachedStripeClient };
+}
+
+function sanitizeStripeErrorMessage(raw: unknown): string {
+  const text = typeof raw === "string" ? raw : raw instanceof Error ? raw.message : String(raw || "");
+  const cleaned = text
+    .replace(/\b(?:sk|pk|rk)_(?:test|live)_[a-zA-Z0-9]+\b/g, "[REDACTED_KEY]")
+    .replace(/\bwhsec_[a-zA-Z0-9]+\b/g, "[REDACTED_SECRET]")
+    .trim();
+  return cleaned || "Stripe request failed.";
+}
+
+function normalizeStripeIdLookalikes(id: string): string {
+  return id.replace(/\s+/g, "").replace(/[Il1]/g, "l").replace(/[O0]/g, "0");
+}
+
+let cachedResolvedStripePrice: { raw: string; resolved: string; keyFingerprint: string } | null = null;
+
+async function resolveExistingStripePriceId(
+  stripe: Stripe,
+  rawPriceId: string
+): Promise<string> {
+  const cleaned = rawPriceId.replace(/\s+/g, "");
+  if (
+    cachedResolvedStripePrice &&
+    cachedResolvedStripePrice.raw === cleaned &&
+    cachedResolvedStripePrice.keyFingerprint === cachedStripeKeyFingerprint
+  ) {
+    return cachedResolvedStripePrice.resolved;
+  }
+
+  try {
+    const direct = await stripe.prices.retrieve(cleaned);
+    if (direct && direct.active) {
+      cachedResolvedStripePrice = {
+        raw: cleaned,
+        resolved: direct.id,
+        keyFingerprint: cachedStripeKeyFingerprint,
+      };
+      return direct.id;
+    }
+  } catch (err: any) {
+    const isMissingPrice =
+      err?.code === "resource_missing" ||
+      String(err?.message || "").toLowerCase().includes("no such price");
+    if (!isMissingPrice) {
+      throw err;
+    }
+  }
+
+  // Safely match against existing active recurring prices in this Stripe TEST account (never creates a price)
+  const list = await stripe.prices.list({ active: true, type: "recurring", limit: 25 });
+  const normalizedTarget = normalizeStripeIdLookalikes(cleaned);
+  const lookalikeMatch = list.data.find(
+    (p) => normalizeStripeIdLookalikes(p.id) === normalizedTarget
+  );
+  if (lookalikeMatch) {
+    console.warn(
+      `[Stripe Config] STRIPE_PRICE_ID secret had a spacing or character typo; matched existing active Stripe TEST price ${lookalikeMatch.id}. Please update STRIPE_PRICE_ID in Secrets.`
+    );
+    cachedResolvedStripePrice = {
+      raw: cleaned,
+      resolved: lookalikeMatch.id,
+      keyFingerprint: cachedStripeKeyFingerprint,
+    };
+    return lookalikeMatch.id;
+  }
+
+  const gbpMonthlyMatches = list.data.filter(
+    (p) =>
+      p.currency.toLowerCase() === "gbp" &&
+      p.unit_amount === 999 &&
+      p.recurring?.interval === "month"
+  );
+  if (gbpMonthlyMatches.length === 1) {
+    const matched = gbpMonthlyMatches[0];
+    console.warn(
+      `[Stripe Config] STRIPE_PRICE_ID did not match directly; resolved existing 9.99 GBP/month Stripe TEST price ${matched.id}. Please update STRIPE_PRICE_ID in Secrets.`
+    );
+    cachedResolvedStripePrice = {
+      raw: cleaned,
+      resolved: matched.id,
+      keyFingerprint: cachedStripeKeyFingerprint,
+    };
+    return matched.id;
+  }
+
+  throw new Error(
+    "Configured STRIPE_PRICE_ID was not found in your Stripe TEST account. Check STRIPE_PRICE_ID in Secrets for spaces or 1/l typos."
+  );
 }
 
 // --- KROK 2: Firebase Admin SDK, Strict UID Auth & Subscription Store (subscriptions/{uid}) ---
@@ -447,7 +536,8 @@ async function reconcileSubscriptionWithStripe(
         const session = await stripe.checkout.sessions.retrieve(explicitSessionId, {
           expand: ["subscription"],
         });
-        const sessionUid = session.client_reference_id || session.metadata?.firebaseUid;
+        const sessionUid =
+          session.client_reference_id || session.metadata?.uid || session.metadata?.firebaseUid;
         if (sessionUid === uid) {
           const customerId =
             typeof session.customer === "string"
@@ -476,11 +566,13 @@ async function reconcileSubscriptionWithStripe(
       }
     }
 
-    // 3. Check recent checkout sessions matching client_reference_id === uid
+    // 3. Check recent checkout sessions matching client_reference_id or metadata.uid === uid
     const sessions = await stripe.checkout.sessions.list({ limit: 25 });
     const matchingSession = sessions.data.find(
       (s) =>
-        (s.client_reference_id === uid || s.metadata?.firebaseUid === uid) &&
+        (s.client_reference_id === uid ||
+          s.metadata?.uid === uid ||
+          s.metadata?.firebaseUid === uid) &&
         s.mode === "subscription" &&
         Boolean(s.subscription)
     );
@@ -497,11 +589,12 @@ async function reconcileSubscriptionWithStripe(
       return await syncStripeSubscriptionToUid(uid, sub, customerId);
     }
 
-    // 4. Fallback: check Stripe customer by verified email + matching metadata.firebaseUid
+    // 4. Fallback: check Stripe customer by verified email + matching metadata uid
     if (email) {
       const customers = await stripe.customers.list({ email, limit: 5 });
       for (const cust of customers.data) {
-        if (cust.metadata?.firebaseUid && cust.metadata.firebaseUid !== uid) {
+        const custUid = cust.metadata?.uid || cust.metadata?.firebaseUid;
+        if (custUid && custUid !== uid) {
           continue;
         }
         const subs = await stripe.subscriptions.list({
@@ -510,12 +603,11 @@ async function reconcileSubscriptionWithStripe(
           limit: 5,
         });
         const bestSub =
-          subs.data.find(
-            (s) =>
-              (!s.metadata?.firebaseUid || s.metadata.firebaseUid === uid) &&
-              (s.status === "active" || s.status === "trialing")
-          ) ||
-          subs.data.find((s) => s.metadata?.firebaseUid === uid);
+          subs.data.find((s) => {
+            const subUid = s.metadata?.uid || s.metadata?.firebaseUid;
+            return (!subUid || subUid === uid) && (s.status === "active" || s.status === "trialing");
+          }) ||
+          subs.data.find((s) => (s.metadata?.uid || s.metadata?.firebaseUid) === uid);
 
         if (bestSub) {
           return await syncStripeSubscriptionToUid(uid, bestSub, cust.id);
@@ -1184,6 +1276,7 @@ async function startServer() {
 
             const uidCandidate =
               session.client_reference_id ||
+              session.metadata?.uid ||
               session.metadata?.firebaseUid ||
               (await findUidByStripeIds(customerId, subscriptionId));
 
@@ -1191,7 +1284,7 @@ async function startServer() {
               if (customerId) {
                 try {
                   await stripe.customers.update(customerId, {
-                    metadata: { firebaseUid: uidCandidate },
+                    metadata: { uid: uidCandidate, firebaseUid: uidCandidate },
                   });
                 } catch {
                   // Non-fatal metadata enrichment
@@ -1225,6 +1318,7 @@ async function startServer() {
               typeof sub.customer === "string" ? sub.customer : sub.customer?.id || null;
 
             let uidCandidate: string | null =
+              sub.metadata?.uid ||
               sub.metadata?.firebaseUid ||
               (await findUidByStripeIds(customerId, sub.id));
 
@@ -1232,7 +1326,7 @@ async function startServer() {
               try {
                 const customer = await stripe.customers.retrieve(customerId);
                 if (!("deleted" in customer && customer.deleted)) {
-                  uidCandidate = customer.metadata?.firebaseUid || null;
+                  uidCandidate = customer.metadata?.uid || customer.metadata?.firebaseUid || null;
                 }
               } catch {
                 // Ignore customer lookup failure
@@ -1262,7 +1356,9 @@ async function startServer() {
                   null;
 
             let uidCandidate: string | null =
+              invoice.subscription_details?.metadata?.uid ||
               invoice.subscription_details?.metadata?.firebaseUid ||
+              invoice.parent?.subscription_details?.metadata?.uid ||
               invoice.parent?.subscription_details?.metadata?.firebaseUid ||
               (await findUidByStripeIds(customerId, subscriptionId));
 
@@ -1270,7 +1366,7 @@ async function startServer() {
               try {
                 const customer = await stripe.customers.retrieve(customerId);
                 if (!("deleted" in customer && customer.deleted)) {
-                  uidCandidate = customer.metadata?.firebaseUid || null;
+                  uidCandidate = customer.metadata?.uid || customer.metadata?.firebaseUid || null;
                 }
               } catch {
                 // Ignore customer lookup failure
@@ -1353,20 +1449,25 @@ async function startServer() {
     }
 
     try {
-      const existing = await readSubscriptionRecord(authUser.uid);
+      const [existing, resolvedPriceId] = await Promise.all([
+        readSubscriptionRecord(authUser.uid),
+        resolveExistingStripePriceId(stripe, stripeStatus.priceId),
+      ]);
 
       const sessionParams: Stripe.Checkout.SessionCreateParams = {
         mode: "subscription",
-        line_items: [{ price: stripeStatus.priceId, quantity: 1 }],
+        line_items: [{ price: resolvedPriceId, quantity: 1 }],
         client_reference_id: authUser.uid,
         allow_promotion_codes: true,
         success_url: `${stripeStatus.appUrl}/?platnosc=ok&session_id={CHECKOUT_SESSION_ID}`,
         cancel_url: `${stripeStatus.appUrl}/?platnosc=anulowano`,
         metadata: {
+          uid: authUser.uid,
           firebaseUid: authUser.uid,
         },
         subscription_data: {
           metadata: {
+            uid: authUser.uid,
             firebaseUid: authUser.uid,
           },
         },
@@ -1380,15 +1481,19 @@ async function startServer() {
 
       const session = await stripe.checkout.sessions.create(sessionParams);
       if (!session.url) {
-        res.status(500).json({ error: "Stripe Checkout Session did not return a redirect URL." });
+        res.status(502).json({
+          error: "Stripe Checkout Session did not return a redirect URL.",
+          code: "STRIPE_CHECKOUT_NO_URL",
+        });
         return;
       }
 
       res.json({ url: session.url });
     } catch (err: any) {
-      console.error("[Stripe Checkout] Session creation error:", err?.message || err);
-      res.status(500).json({
-        error: "Failed to initialize Stripe Checkout session.",
+      const safeError = sanitizeStripeErrorMessage(err?.message || err);
+      console.error("[Stripe Checkout] Session creation error:", safeError);
+      res.status(502).json({
+        error: safeError,
         code: "STRIPE_CHECKOUT_ERROR",
       });
     }
@@ -1404,7 +1509,7 @@ async function startServer() {
     const stripeStatus = validateStripeTestConfig();
     let record = await readSubscriptionRecord(authUser.uid);
 
-    // If webhook has not arrived yet (or user returned from Checkout), query Stripe server-side
+    // If webhook has not arrived yet (e.g. blocked by AI Studio Google login proxy), query Stripe server-side
     if ((!isSubscriptionActive(record) || forceReconcile) && stripeStatus.ready) {
       record = await reconcileSubscriptionWithStripe(
         authUser.uid,
@@ -1421,7 +1526,7 @@ async function startServer() {
       paidUntil: record?.paidUntil || null,
       cancelAtPeriodEnd: Boolean(record?.cancelAtPeriodEnd),
       hasBillingPortal: Boolean(record?.stripeCustomerId),
-      stripeConfigured: stripeStatus.ready,
+      stripeConfigured: Boolean(stripeStatus.ready && stripeStatus.priceId && stripeStatus.appUrl),
     });
   });
 
@@ -1467,9 +1572,10 @@ async function startServer() {
 
       res.json({ url: portalSession.url });
     } catch (err: any) {
-      console.error("[Stripe Portal] Session creation error:", err?.message || err);
-      res.status(500).json({
-        error: "Failed to create Stripe Billing Portal session.",
+      const safeError = sanitizeStripeErrorMessage(err?.message || err);
+      console.error("[Stripe Portal] Session creation error:", safeError);
+      res.status(502).json({
+        error: safeError,
         code: "STRIPE_PORTAL_ERROR",
       });
     }

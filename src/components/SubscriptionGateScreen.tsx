@@ -128,25 +128,29 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
     };
   }, [paymentReturnState, subscriptionActive, refreshSubscriptionStatus]);
 
+  const [redirectMode, setRedirectMode] = useState<"popup" | "blocked" | null>(null);
+
   const handleStartCheckout = async () => {
     setCheckoutError(null);
     setManualStripeUrl(null);
+    setRedirectMode(null);
     setIsStartingCheckout(true);
     try {
       const { url } = await createStripeCheckoutSession();
-      const redirected = navigateToStripeUrl(url);
-      if (!redirected) {
-        // Running inside cross-origin preview iframe: show direct external link button
+      const mode = navigateToStripeUrl(url);
+      if (mode === "popup" || mode === "blocked") {
         setManualStripeUrl(url);
+        setRedirectMode(mode);
       }
     } catch (err: any) {
+      console.error("[Stripe Checkout] Button click failed:", err);
       setCheckoutError(
         err?.message ||
           (activeLocale === "pl"
-            ? "Nie udało się uruchomić płatności Stripe. Spróbuj ponownie."
+            ? "Nie udało się rozpocząć płatności"
             : activeLocale === "ro"
-            ? "Nu s-a putut iniția plata Stripe. Încearcă din nou."
-            : "Could not start Stripe Checkout. Please try again.")
+            ? "Nu s-a putut iniția plata"
+            : "Failed to start payment")
       );
     } finally {
       setIsStartingCheckout(false);
@@ -184,9 +188,12 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
         "Cancel or resume anytime in Stripe Billing Portal",
       ],
       payBtn: "Pay",
-      payLoading: "Redirecting to Stripe…",
+      payLoading: "Redirecting to payment…",
       continueStripeBtn: "Open Stripe Checkout",
-      iframeHint: "Stripe Checkout opens in a secure browser tab.",
+      iframePopupHint:
+        "Stripe Checkout opened in a new browser tab. After paying, return here or click below to check status.",
+      iframeBlockedHint:
+        "Your browser blocked the new tab. Click below to open Stripe Checkout directly.",
       renewalNote: "Renews automatically every month until you cancel",
       termsPrefix: "By subscribing you agree to the ",
       termsLink: "Terms & Conditions (English version applies)",
@@ -223,9 +230,12 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
         "Anulowanie lub wznowienie w dowolnym momencie w panelu Stripe",
       ],
       payBtn: "Zapłać",
-      payLoading: "Przekierowanie do Stripe…",
-      continueStripeBtn: "Przejdź do płatności Stripe",
-      iframeHint: "Formularz płatności Stripe otworzy się w bezpiecznej karcie przeglądarki.",
+      payLoading: "Przekierowujemy do płatności…",
+      continueStripeBtn: "Otwórz płatność Stripe",
+      iframePopupHint:
+        "Stripe Checkout otworzył się w nowej karcie. Po opłaceniu wróć tutaj lub kliknij poniżej, aby sprawdzić status.",
+      iframeBlockedHint:
+        "Przeglądarka zablokowała nowe okno. Kliknij przycisk poniżej, aby otworzyć Stripe Checkout.",
       renewalNote: "Odnawia się automatycznie co miesiąc do momentu anulowania",
       termsPrefix: "Kontynuując, akceptujesz ",
       termsLink: "Regulamin (obowiązuje wyłącznie wersja angielska)",
@@ -262,9 +272,12 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
         "Anulare sau reluare oricând din portalul Stripe",
       ],
       payBtn: "Plătește",
-      payLoading: "Redirecționare către Stripe…",
+      payLoading: "Redirecționăm către plată…",
       continueStripeBtn: "Deschide Stripe Checkout",
-      iframeHint: "Stripe Checkout se va deschide într-o filă securizată.",
+      iframePopupHint:
+        "Stripe Checkout s-a deschis într-o filă nouă. După plată, revino aici sau verifică statusul mai jos.",
+      iframeBlockedHint:
+        "Browserul a blocat fila nouă. Apasă mai jos pentru a deschide Stripe Checkout direct.",
       renewalNote: "Se reînnoiește automat în fiecare lună până la anulare",
       termsPrefix: "Prin abonare accepți ",
       termsLink: "Termenii și condițiile (se aplică doar versiunea în engleză)",
@@ -456,11 +469,14 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
                     ))}
                   </ul>
 
-                  {/* Server / Checkout Error Alert */}
+                  {/* Prominent Server / Checkout Error Alert */}
                   {(checkoutError || (!stripeConfigured && !checkoutError) || subscriptionError) && (
-                    <div className="rounded-xl bg-red-500/10 border border-red-500/35 px-3.5 py-2.5 text-xs text-red-200 flex items-start gap-2">
-                      <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-                      <span>
+                    <div
+                      role="alert"
+                      className="rounded-2xl bg-red-500/15 border-2 border-red-500/60 px-4 py-3.5 text-sm font-bold text-red-100 flex items-start gap-3 shadow-lg"
+                    >
+                      <AlertTriangle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
+                      <span className="leading-snug">
                         {checkoutError || subscriptionError || copy.notConfiguredNotice}
                       </span>
                     </div>
@@ -487,19 +503,31 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
                       )}
                     </button>
 
-                    {/* Iframe-safe direct link if Stripe Checkout cannot load inside preview iframe */}
+                    {/* Direct link + status check when opened in a new tab or popup blocked inside preview iframe */}
                     {manualStripeUrl && (
-                      <div className="rounded-2xl bg-[#0F766E]/20 border border-[#2DD4BF]/40 p-3.5 text-center space-y-2">
-                        <p className="text-xs text-[#CBD5E1]">{copy.iframeHint}</p>
-                        <a
-                          href={manualStripeUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0D9488] text-white text-xs font-extrabold transition-colors"
-                        >
-                          <ExternalLink className="w-4 h-4" />
-                          <span>{copy.continueStripeBtn}</span>
-                        </a>
+                      <div className="rounded-2xl bg-[#0F766E]/20 border border-[#2DD4BF]/45 p-4 text-center space-y-3">
+                        <p className="text-xs sm:text-sm font-semibold text-[#E2E8F0]">
+                          {redirectMode === "blocked" ? copy.iframeBlockedHint : copy.iframePopupHint}
+                        </p>
+                        <div className="flex flex-wrap items-center justify-center gap-2.5">
+                          <a
+                            href={manualStripeUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0D9488] text-white text-xs font-extrabold transition-colors"
+                          >
+                            <ExternalLink className="w-4 h-4" />
+                            <span>{copy.continueStripeBtn}</span>
+                          </a>
+                          <button
+                            type="button"
+                            onClick={handleManualRetryStatus}
+                            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#141B23] hover:bg-[#2C3847] border border-[#2C3847] text-xs font-bold text-[#E2E8F0] transition-colors cursor-pointer"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5 text-[#2DD4BF]" />
+                            <span>{copy.checkAgainBtn}</span>
+                          </button>
+                        </div>
                       </div>
                     )}
 

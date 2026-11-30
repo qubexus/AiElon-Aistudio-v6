@@ -56,6 +56,7 @@ async function fetchWithFirebaseAuth(
   let response = await fetch(url, {
     ...init,
     headers: mergedHeaders,
+    credentials: "include",
     cache: "no-store",
   });
 
@@ -67,6 +68,7 @@ async function fetchWithFirebaseAuth(
     response = await fetch(url, {
       ...init,
       headers: retryHeaders,
+      credentials: "include",
       cache: "no-store",
     });
   }
@@ -110,12 +112,14 @@ export async function createStripeCheckoutSession(): Promise<{ url: string }> {
     headers: { "Content-Type": "application/json" },
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok || !data?.url) {
-    throw new Error(
-      data?.error || `Could not start Stripe Checkout (${response.status})`
-    );
+  if (!response.ok || !data?.url || typeof data.url !== "string") {
+    const message =
+      (typeof data?.error === "string" && data.error.trim()) ||
+      `Could not start Stripe Checkout (HTTP ${response.status})`;
+    console.error("[Stripe Checkout] API error:", response.status, message, data);
+    throw new Error(message);
   }
-  return { url: String(data.url) };
+  return { url: data.url };
 }
 
 export async function createBillingPortalSession(): Promise<{ url: string }> {
@@ -124,29 +128,55 @@ export async function createBillingPortalSession(): Promise<{ url: string }> {
     headers: { "Content-Type": "application/json" },
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok || !data?.url) {
-    throw new Error(
-      data?.error || `Could not open Stripe Billing Portal (${response.status})`
-    );
+  if (!response.ok || !data?.url || typeof data.url !== "string") {
+    const message =
+      (typeof data?.error === "string" && data.error.trim()) ||
+      `Could not open Stripe Billing Portal (HTTP ${response.status})`;
+    console.error("[Stripe Portal] API error:", response.status, message, data);
+    throw new Error(message);
   }
-  return { url: String(data.url) };
+  return { url: data.url };
 }
 
+export type StripeRedirectResult = "top" | "popup" | "blocked";
+
 /**
- * Safely navigates to an external Stripe Checkout / Billing Portal URL.
- * Returns `false` if running inside a cross-origin iframe where top-level
- * redirect is restricted, allowing the UI to show a direct `<a target="_blank">` link.
+ * Navigates to hosted Stripe Checkout / Billing Portal outside any preview iframe:
+ * 1. If not in an iframe, uses window.location.assign(url).
+ * 2. If inside an iframe (e.g. AI Studio preview), tries window.top.location.href = url first;
+ *    if cross-origin blocks top navigation, opens in a new top-level tab via window.open.
+ * Never sets iframe.location and never uses deprecated stripe.redirectToCheckout.
  */
-export function navigateToStripeUrl(url: string): boolean {
+export function navigateToStripeUrl(url: string): StripeRedirectResult {
+  let inIframe = false;
   try {
-    if (window.self !== window.top && window.top) {
-      window.top.location.href = url;
-      return true;
-    }
-    window.location.assign(url);
-    return true;
+    inIframe = window.self !== window.top;
   } catch {
-    // Cross-origin iframe blocked window.top.location; caller should render a direct link
-    return false;
+    inIframe = true;
   }
+
+  if (!inIframe) {
+    window.location.assign(url);
+    return "top";
+  }
+
+  try {
+    if (window.top) {
+      window.top.location.href = url;
+      return "top";
+    }
+  } catch {
+    // Cross-origin iframe blocked window.top.location — fall back to a new top-level tab
+  }
+
+  try {
+    const opened = window.open(url, "_blank", "noopener,noreferrer");
+    if (opened) {
+      return "popup";
+    }
+  } catch {
+    // Popup blocked by browser
+  }
+
+  return "blocked";
 }

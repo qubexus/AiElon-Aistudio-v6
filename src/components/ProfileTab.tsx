@@ -97,11 +97,12 @@ export const ProfileTab: React.FC = () => {
     setPortalFallbackUrl(null);
     try {
       const { url } = await createBillingPortalSession();
-      const redirected = navigateToStripeUrl(url);
-      if (!redirected) {
+      const mode = navigateToStripeUrl(url);
+      if (mode === "popup" || mode === "blocked") {
         setPortalFallbackUrl(url);
       }
     } catch (err: any) {
+      console.error("[Stripe Portal] Failed to open portal:", err);
       showToast(
         err?.message ||
           (locale === "pl"
