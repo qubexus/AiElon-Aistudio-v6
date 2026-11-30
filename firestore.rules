@@ -668,5 +668,14 @@ service cloud.firestore {
 
       allow delete: if isVerifiedResourceOwner() && isValidId(sessionId);
     }
+
+    // Server-managed Stripe Subscriptions — read-only for owning user; all client writes strictly denied
+    match /subscriptions/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if false;
+      allow update: if false;
+      allow delete: if false;
+    }
   }
 }

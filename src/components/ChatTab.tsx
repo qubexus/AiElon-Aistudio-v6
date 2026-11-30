@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
-import { AnimatePresence, motion, useReducedMotion, type Variants } from "framer-motion";
+import { AnimatePresence, LayoutGroup, motion, useReducedMotion, type Variants } from "framer-motion";
 import { useApp } from "../context/AppContext";
 import {
   Locale,
@@ -13,7 +13,14 @@ import {
 import {
   extractInstantLegalSummary,
   fetchConversationLegalSummaryAI,
+  isGeminiCoolingDown,
+  markGeminiRateLimited,
+  parseRetryAfterHeader,
 } from "../services/geminiService";
+import {
+  getAuthBearerHeaders,
+  notifyPaymentRequired,
+} from "../services/paymentService";
 import {
   stripEmbeddedEnglishLetter,
   buildPersonalizedEnglishLetterForChat,
@@ -945,29 +952,28 @@ const chatMessageListVariants: Variants = {
   }),
 };
 
+const chatMessageLayoutTransition = {
+  duration: 0.24,
+  ease: [0.22, 1, 0.36, 1] as const,
+};
+
 const chatMessageItemVariants: Variants = {
-  hidden: ({ isAI, reducedMotion }: ChatMessageMotionCustom) =>
+  hidden: ({ reducedMotion }: ChatMessageMotionCustom) =>
     reducedMotion
       ? { opacity: 0 }
       : {
           opacity: 0,
-          y: 14,
-          x: isAI ? -10 : 10,
-          scale: 0.97,
+          y: 12,
         },
   visible: ({ staggerIndex, reducedMotion }: ChatMessageMotionCustom) => ({
     opacity: 1,
     y: 0,
-    x: 0,
-    scale: 1,
     transition: reducedMotion
       ? { duration: 0.14 }
       : {
-          type: "spring",
-          stiffness: 360,
-          damping: 28,
-          mass: 0.75,
-          delay: Math.min(staggerIndex, 6) * 0.055,
+          duration: 0.24,
+          ease: [0.22, 1, 0.36, 1],
+          delay: Math.min(staggerIndex, 6) * 0.045,
         },
   }),
   exit: ({ reducedMotion }: ChatMessageMotionCustom) =>
@@ -976,7 +982,6 @@ const chatMessageItemVariants: Variants = {
       : {
           opacity: 0,
           y: -6,
-          scale: 0.98,
           transition: { duration: 0.16, ease: "easeOut" },
         },
 };
@@ -4122,15 +4127,36 @@ export const ChatTab: React.FC = () => {
     return () => observer.disconnect();
   }, [scrollToActiveStreamOrBottom]);
 
-  // Core Legal Summary extraction runner (called only after AI stream has completed and debounce settles, or on manual refresh when idle)
+  const lastAiSummaryFingerprintRef = useRef<string>("");
+
+  const legalSummaryFingerprint = useMemo(
+    () =>
+      `${locale}|${chatMessages
+        .slice(-10)
+        .map((m) => `${m.role}:${m.text.trim()}`)
+        .join("||")}`,
+    [chatMessages, locale]
+  );
+
+  // Core Legal Summary extraction runner:
+  // Always keeps the instant local statutory extraction in sync, and only calls Gemini
+  // when the Legal Summary sheet is actually open (or manually refreshed) and content changed.
   const runLegalSummaryExtraction = useCallback(
     async (forceAi: boolean = false) => {
-      // 1. Update with complete-context local UK statutory extraction
+      // 1. Update with complete-context local UK statutory extraction immediately
       const instant = extractInstantLegalSummary(chatMessages, locale);
       setLegalSummary(instant);
 
-      // 2. If online and conversation has user/assistant turns, enrich via server Gemini structured extractor
+      // 2. Skip server AI enrichment if offline, empty conversation, cooling down, or already extracted for this exact content
       if (!isOnline || (chatMessages.length <= 1 && !forceAi)) {
+        setIsUpdatingSummary(false);
+        return;
+      }
+      if (!forceAi && lastAiSummaryFingerprintRef.current === legalSummaryFingerprint) {
+        setIsUpdatingSummary(false);
+        return;
+      }
+      if (!forceAi && isGeminiCoolingDown()) {
         setIsUpdatingSummary(false);
         return;
       }
@@ -4152,10 +4178,14 @@ export const ChatTab: React.FC = () => {
             jobTitle: user.jobTitle,
             hourlyRate: user.hourlyRate,
           },
-          controller.signal
+          controller.signal,
+          forceAi
         );
         if (!controller.signal.aborted) {
           setLegalSummary(aiSummary);
+          if (aiSummary.source === "ai") {
+            lastAiSummaryFingerprintRef.current = legalSummaryFingerprint;
+          }
           setIsUpdatingSummary(false);
         }
       } catch (err: any) {
@@ -4164,11 +4194,21 @@ export const ChatTab: React.FC = () => {
         }
       }
     },
-    [chatMessages, locale, isOnline, user.fullName, user.employerName, user.jobTitle, user.hourlyRate]
+    [
+      chatMessages,
+      locale,
+      isOnline,
+      legalSummaryFingerprint,
+      user.fullName,
+      user.employerName,
+      user.jobTitle,
+      user.hourlyRate,
+    ]
   );
 
   // Debounced post-stream Legal Summary synchronization:
-  // Waits until `isChatLoading` (the AI response stream) is false before starting a 600ms debounce timer
+  // Instant local summary updates immediately; Gemini AI enrichment only runs when the sheet is open
+  // and conversation content has changed, preventing automatic back-to-back Gemini API bursts.
   useEffect(() => {
     // 1. While the AI stream is actively in progress, pause extraction & cancel any pending timers
     if (isChatLoading) {
@@ -4190,12 +4230,21 @@ export const ChatTab: React.FC = () => {
         summaryDebounceTimerRef.current = null;
       }
       summaryAbortRef.current?.abort();
+      lastAiSummaryFingerprintRef.current = "";
       setLegalSummary(extractInstantLegalSummary(chatMessages, locale));
       setIsUpdatingSummary(false);
       return;
     }
 
-    // 3. AI stream has completed (`!isChatLoading`): perform a debounced (600ms) extraction on the full context
+    // 3. Always update instant local summary without making a network request
+    setLegalSummary(extractInstantLegalSummary(chatMessages, locale));
+
+    // 4. Only call Gemini AI summary when the Legal Summary sheet is open and content is new
+    if (!isOptionsSheetOpen || lastAiSummaryFingerprintRef.current === legalSummaryFingerprint) {
+      setIsUpdatingSummary(false);
+      return;
+    }
+
     setIsUpdatingSummary(true);
     if (summaryDebounceTimerRef.current) {
       clearTimeout(summaryDebounceTimerRef.current);
@@ -4204,7 +4253,7 @@ export const ChatTab: React.FC = () => {
     summaryDebounceTimerRef.current = setTimeout(() => {
       summaryDebounceTimerRef.current = null;
       runLegalSummaryExtraction(false);
-    }, 600);
+    }, 1200);
 
     return () => {
       if (summaryDebounceTimerRef.current) {
@@ -4212,7 +4261,14 @@ export const ChatTab: React.FC = () => {
         summaryDebounceTimerRef.current = null;
       }
     };
-  }, [chatMessages, isChatLoading, locale, runLegalSummaryExtraction]);
+  }, [
+    chatMessages,
+    isChatLoading,
+    isOptionsSheetOpen,
+    legalSummaryFingerprint,
+    locale,
+    runLegalSummaryExtraction,
+  ]);
 
   // Cleanup any in-flight request on unmount
   useEffect(() => {
@@ -4930,6 +4986,7 @@ export const ChatTab: React.FC = () => {
 
   const liveTranscribeTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const isLiveTranscribingRef = useRef<boolean>(false);
+  const liveTranscribeRateLimitedRef = useRef<boolean>(false);
   const lastTranscribedChunkCountRef = useRef<number>(0);
   const sendAfterTranscribeRef = useRef<boolean>(false);
 
@@ -4946,19 +5003,45 @@ export const ChatTab: React.FC = () => {
     });
 
   const transcribeAudioBlob = useCallback(
-    async (blob: Blob, mimeType: string): Promise<string> => {
+    async (blob: Blob, mimeType: string, isLiveChunk: boolean = false): Promise<string> => {
       if (blob.size < 300) return "";
+      if (isLiveChunk && isGeminiCoolingDown()) {
+        liveTranscribeRateLimitedRef.current = true;
+        return "";
+      }
       try {
         const base64Audio = await blobToBase64(blob);
+        const authHeaders = await getAuthBearerHeaders();
         const resp = await fetch("/api/gemini/transcribe", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...authHeaders },
           body: JSON.stringify({
             audioBase64: base64Audio,
             mimeType,
             locale,
           }),
         });
+        if (resp.status === 402) {
+          notifyPaymentRequired();
+          return "";
+        }
+        if (resp.status === 429) {
+          const errData = await resp.json().catch(() => ({}));
+          const retrySec = markGeminiRateLimited(
+            Number(errData?.retryAfterSeconds) || parseRetryAfterHeader(resp, 8)
+          );
+          liveTranscribeRateLimitedRef.current = true;
+          if (!isLiveChunk) {
+            showToast(
+              locale === "pl"
+                ? `Limit zapytań AI chwilowo przekroczony. Spróbuj ponownie za ${retrySec} s.`
+                : locale === "ro"
+                ? `Limita de cereri AI a fost depășită temporar. Încearcă din nou în ${retrySec} s.`
+                : `AI rate limit temporarily reached. Please try again in ${retrySec}s.`
+            );
+          }
+          return "";
+        }
         if (!resp.ok) return "";
         const data = await resp.json();
         return String(data?.text || "").trim();
@@ -4966,7 +5049,7 @@ export const ChatTab: React.FC = () => {
         return "";
       }
     },
-    [locale]
+    [locale, showToast]
   );
 
   const stopMicAnalyser = useCallback(() => {
@@ -5533,9 +5616,13 @@ export const ChatTab: React.FC = () => {
           }
         };
 
-        // Fast progressive transcription fallback every 1.3s when native SpeechRecognition hasn't emitted text yet
+        // Progressive transcription fallback every 4s when native SpeechRecognition hasn't emitted text yet.
+        // Always marks attempted chunk count and halts immediately if rate limited to prevent API storms.
+        liveTranscribeRateLimitedRef.current = false;
         liveTranscribeTimerRef.current = setInterval(async () => {
           if (
+            liveTranscribeRateLimitedRef.current ||
+            isGeminiCoolingDown() ||
             liveRecognizedTextRef.current.trim().length > 0 ||
             isLiveTranscribingRef.current ||
             audioChunksRef.current.length === 0 ||
@@ -5545,13 +5632,13 @@ export const ChatTab: React.FC = () => {
           }
           isLiveTranscribingRef.current = true;
           const snapshotCount = audioChunksRef.current.length;
+          lastTranscribedChunkCountRef.current = snapshotCount;
           const mimeType = recorder.mimeType || preferredMime || "audio/webm";
           const snapshotBlob = new Blob([...audioChunksRef.current], { type: mimeType });
 
           try {
-            const partialText = await transcribeAudioBlob(snapshotBlob, mimeType);
+            const partialText = await transcribeAudioBlob(snapshotBlob, mimeType, true);
             if (partialText && !liveRecognizedTextRef.current.trim()) {
-              lastTranscribedChunkCountRef.current = snapshotCount;
               lastTranscribedTextRef.current = partialText;
               speechProducedTextRef.current = true;
               const prefix = dictationBaseDraftRef.current;
@@ -5562,7 +5649,7 @@ export const ChatTab: React.FC = () => {
           } finally {
             isLiveTranscribingRef.current = false;
           }
-        }, 1300);
+        }, 4000);
 
         recorder.onstop = async () => {
           const mimeType = recorder.mimeType || preferredMime || "audio/webm";
@@ -7060,6 +7147,7 @@ export const ChatTab: React.FC = () => {
           onTouchMove={handleUserTouchMove}
           className="relative z-10 flex-1 min-h-0 overflow-y-auto px-4 py-3"
         >
+          <LayoutGroup id="ask-elon-chat-messages">
           <motion.div
             ref={messagesContentRef}
             variants={chatMessageListVariants}
@@ -7069,15 +7157,17 @@ export const ChatTab: React.FC = () => {
             className="max-w-3xl mx-auto space-y-3.5 pb-2 [overflow-anchor:none]"
           >
           {/* Local randomized Elon greeting bubble shown ONLY on empty chat (never persisted or sent to AI) */}
-          <AnimatePresence initial={true}>
+          <AnimatePresence mode="popLayout" initial={true}>
             {!hasUserMessages && (
               <motion.div
                 key="empty-chat-greeting"
+                layout={prefersReducedMotion ? false : "position"}
                 variants={chatMessageItemVariants}
                 custom={{ isAI: true, staggerIndex: 0, reducedMotion: prefersReducedMotion }}
                 initial="hidden"
                 animate="visible"
                 exit="exit"
+                transition={{ layout: chatMessageLayoutTransition }}
                 className="flex flex-col items-start"
               >
                 <div className="chat-bubble-elon max-w-[92%] sm:max-w-[85%] px-4 py-3.5 rounded-2xl shadow-xs">
@@ -7193,6 +7283,7 @@ export const ChatTab: React.FC = () => {
               return (
                 <motion.div
                   key={msg.id}
+                  layout={prefersReducedMotion ? false : "position"}
                   ref={(el) => {
                     messageRefsMap.current[msg.id] = el;
                     if (isCurrentSpeaking || isActivelyStreaming) {
@@ -7208,6 +7299,7 @@ export const ChatTab: React.FC = () => {
                   initial="hidden"
                   animate="visible"
                   exit="exit"
+                  transition={{ layout: chatMessageLayoutTransition }}
                   className={`flex flex-col ${
                     isGroupedInsideCard ? "items-stretch" : isAI ? "items-start" : "items-end"
                   } gap-2.5 ${
@@ -8024,7 +8116,7 @@ export const ChatTab: React.FC = () => {
             };
 
             return (
-              <AnimatePresence initial={true}>
+              <AnimatePresence mode="popLayout" initial={true}>
                 {chatMessageGroups.map((group, groupIdx) => {
               if (group.items.length === 1 || group.isSystemGroup) {
                 const { msg, idx } = group.items[0];
@@ -8077,15 +8169,18 @@ export const ChatTab: React.FC = () => {
               return (
                 <motion.div
                   key={group.id}
-                  initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 10 }}
+                  layout={prefersReducedMotion ? false : "position"}
+                  initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 12 }}
                   animate={{ opacity: 1, y: 0 }}
+                  exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -6 }}
                   transition={
                     prefersReducedMotion
                       ? { duration: 0.14 }
                       : {
-                          duration: 0.26,
+                          duration: 0.24,
                           delay: Math.min(groupIdx, 5) * 0.045,
                           ease: [0.22, 1, 0.36, 1],
+                          layout: chatMessageLayoutTransition,
                         }
                   }
                   className={`w-full rounded-2xl ${
@@ -8218,7 +8313,7 @@ export const ChatTab: React.FC = () => {
                       animate="visible"
                       className="divide-y divide-white/10"
                     >
-                      <AnimatePresence initial={true}>
+                      <AnimatePresence mode="popLayout" initial={true}>
                         {group.items.map(({ msg, idx }) => renderChatMessageItem(msg, idx, true))}
                       </AnimatePresence>
                     </motion.div>
@@ -8231,14 +8326,19 @@ export const ChatTab: React.FC = () => {
           })()}
 
           {/* Loading Indicator before first stream chunk arrives */}
-          <AnimatePresence>
+          <AnimatePresence mode="popLayout">
             {isChatLoading && chatMessages[chatMessages.length - 1]?.role !== "assistant" && (
               <motion.div
                 key="elon-typing-indicator"
-                initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 10, x: -6, scale: 0.97 }}
-                animate={{ opacity: 1, y: 0, x: 0, scale: 1 }}
-                exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -4, scale: 0.97 }}
-                transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                layout={prefersReducedMotion ? false : "position"}
+                initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -6 }}
+                transition={{
+                  duration: 0.22,
+                  ease: [0.22, 1, 0.36, 1],
+                  layout: chatMessageLayoutTransition,
+                }}
                 className="flex items-start"
               >
                 <div className="chat-bubble-elon rounded-2xl px-4 py-3 text-sm text-[var(--text-secondary)] flex items-center gap-2 shadow-xs">
@@ -8257,6 +8357,7 @@ export const ChatTab: React.FC = () => {
               aria-hidden="true"
             />
           </motion.div>
+          </LayoutGroup>
         </div>
       </div>
 

@@ -1,4 +1,13 @@
 import { DocumentCategoryTag, DocumentDetectionMeta, Locale } from "../types";
+import {
+  isGeminiCoolingDown,
+  markGeminiRateLimited,
+  parseRetryAfterHeader,
+} from "../services/geminiService";
+import {
+  getAuthBearerHeaders,
+  notifyPaymentRequired,
+} from "../services/paymentService";
 
 export const ALL_DOCUMENT_CATEGORY_TAGS: DocumentCategoryTag[] = [
   "PDF Paystub",
@@ -618,56 +627,79 @@ export async function analyzeUploadedDocument(
 
   let serverNotice: string | undefined;
 
-  try {
-    const resp = await fetch("/api/gemini/detect-document-type", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        fileName,
-        mimeType: uploadMimeType,
-        fileFormat,
-        fileSize,
-        sourceMethod,
-        base64Data,
-        extractedText,
-        locale,
-      }),
-    });
-
-    if (resp.ok) {
-      const data = await resp.json();
-      const categoryTag: DocumentCategoryTag = ALL_DOCUMENT_CATEGORY_TAGS.includes(data.categoryTag)
-        ? data.categoryTag
-        : "Workplace Document";
-
-      return {
-        fileName,
-        fileSize,
-        mimeType: uploadMimeType,
-        previewDataUrl,
-        detectionMeta: {
-          categoryTag,
-          mappedType: data.mappedType || mapCategoryTagToDocType(categoryTag),
-          confidence: Number(data.confidence) || 90,
+  if (isGeminiCoolingDown()) {
+    serverNotice =
+      locale === "pl"
+        ? "Limit zapytań AI chwilowo osiągnięty — użyto lokalnego klasyfikatora dokumentów."
+        : locale === "ro"
+        ? "Limita de cereri AI atinsă temporar — s-a folosit clasificatorul local."
+        : "AI rate limit temporarily reached — classified locally.";
+  } else {
+    try {
+      const authHeaders = await getAuthBearerHeaders();
+      const resp = await fetch("/api/gemini/detect-document-type", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({
+          fileName,
+          mimeType: uploadMimeType,
+          fileFormat,
+          fileSize,
           sourceMethod,
-          detectedMimeType: uploadMimeType,
-          detectedFileFormat: fileFormat,
-          analysisMethod:
-            data.analysisMethod === "ai_multimodal" ? "ai_multimodal" : "ai_text",
-          detectedSignals: Array.isArray(data.detectedSignals)
-            ? data.detectedSignals.slice(0, 5)
-            : [`Format: ${fileFormat}`],
-          contentSummary: data.contentSummary || undefined,
-          extractedTextSnippet: data.extractedTextSnippet || extractedText.slice(0, 220),
-          detectedAt: new Date().toISOString(),
-        },
-      };
-    }
+          base64Data,
+          extractedText,
+          locale,
+        }),
+      });
 
-    const errPayload = await resp.json().catch(() => ({}));
-    serverNotice = errPayload?.error || `Server returned ${resp.status}`;
-  } catch (err: any) {
-    serverNotice = err?.message || "Network unavailable";
+      if (resp.status === 402) {
+        notifyPaymentRequired();
+      } else if (resp.status === 429) {
+        const errPayload = await resp.json().catch(() => ({}));
+        const retrySec = markGeminiRateLimited(
+          Number(errPayload?.retryAfterSeconds) || parseRetryAfterHeader(resp, 8)
+        );
+        serverNotice =
+          locale === "pl"
+            ? `Limit zapytań AI chwilowo osiągnięty — sklasyfikowano lokalnie (ponów za ${retrySec} s).`
+            : locale === "ro"
+            ? `Limita de cereri AI atinsă temporar — clasificat local (reîncearcă în ${retrySec} s).`
+            : `AI rate limit temporarily reached — classified locally (retry in ${retrySec}s).`;
+      } else if (resp.ok) {
+        const data = await resp.json();
+        const categoryTag: DocumentCategoryTag = ALL_DOCUMENT_CATEGORY_TAGS.includes(data.categoryTag)
+          ? data.categoryTag
+          : "Workplace Document";
+
+        return {
+          fileName,
+          fileSize,
+          mimeType: uploadMimeType,
+          previewDataUrl,
+          detectionMeta: {
+            categoryTag,
+            mappedType: data.mappedType || mapCategoryTagToDocType(categoryTag),
+            confidence: Number(data.confidence) || 90,
+            sourceMethod,
+            detectedMimeType: uploadMimeType,
+            detectedFileFormat: fileFormat,
+            analysisMethod:
+              data.analysisMethod === "ai_multimodal" ? "ai_multimodal" : "ai_text",
+            detectedSignals: Array.isArray(data.detectedSignals)
+              ? data.detectedSignals.slice(0, 5)
+              : [`Format: ${fileFormat}`],
+            contentSummary: data.contentSummary || undefined,
+            extractedTextSnippet: data.extractedTextSnippet || extractedText.slice(0, 220),
+            detectedAt: new Date().toISOString(),
+          },
+        };
+      } else {
+        const errPayload = await resp.json().catch(() => ({}));
+        serverNotice = errPayload?.error || `Server returned ${resp.status}`;
+      }
+    } catch (err: any) {
+      serverNotice = err?.message || "Network unavailable";
+    }
   }
 
   const localMeta = runLocalContentClassification({

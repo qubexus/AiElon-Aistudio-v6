@@ -34,6 +34,7 @@ import {
 import { ensureSentLetterTagged } from "../data/legalTemplates";
 import { CASE_BOX_DOCS_STORAGE_KEY } from "../utils/caseBoxStorage";
 import { MANUAL_CASE_DOCS_STORAGE_KEY } from "../utils/caseProgress";
+import { purgeUserOfflineDataCaches } from "./pwaOfflineCache";
 
 export const STORAGE_KEYS = {
   CURRENT_UID: "ask_elon_current_uid",
@@ -145,6 +146,7 @@ export function resetLocalSession(nextUid?: string | null): void {
   if (typeof window !== "undefined") {
     purgeStorageArea(window.localStorage);
     purgeStorageArea(window.sessionStorage);
+    void purgeUserOfflineDataCaches();
   } else {
     try {
       purgeStorageArea(typeof localStorage !== "undefined" ? localStorage : undefined);

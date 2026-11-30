@@ -7,6 +7,11 @@ import {
   LegalRightItem,
   LegalDeadlineItem,
 } from "../types";
+import {
+  getAuthBearerHeaders,
+  notifyPaymentRequired,
+  PaymentRequiredError,
+} from "./paymentService";
 
 export interface AIAttachedDocumentContext {
   name: string;
@@ -33,18 +38,82 @@ export interface AIUserContext {
   attachedDocuments?: AIAttachedDocumentContext[];
 }
 
+// Shared client-side cooldown & deduplication state to avoid compounding rate-limit errors
+let geminiRateLimitedUntilMs = 0;
+
+export function markGeminiRateLimited(retryAfterSeconds: number = 8): number {
+  const clamped = Math.max(3, Math.min(45, Math.ceil(retryAfterSeconds)));
+  const until = Date.now() + clamped * 1000;
+  if (until > geminiRateLimitedUntilMs) {
+    geminiRateLimitedUntilMs = until;
+  }
+  return clamped;
+}
+
+export function getGeminiCooldownRemainingSeconds(): number {
+  const diff = geminiRateLimitedUntilMs - Date.now();
+  return diff > 0 ? Math.ceil(diff / 1000) : 0;
+}
+
+export function isGeminiCoolingDown(): boolean {
+  return getGeminiCooldownRemainingSeconds() > 0;
+}
+
+export function parseRetryAfterHeader(response: Response, fallbackSeconds: number = 8): number {
+  const headerVal = response.headers.get("Retry-After");
+  if (headerVal) {
+    const parsed = Number(headerVal);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.max(3, Math.min(45, Math.ceil(parsed)));
+    }
+  }
+  return fallbackSeconds;
+}
+
+interface ClientCacheEntry<T> {
+  value: T;
+  expiresAt: number;
+}
+
+const sentimentClientCache = new Map<string, ClientCacheEntry<LetterSentimentResult>>();
+const sentimentClientInflight = new Map<string, Promise<LetterSentimentResult>>();
+const legalSummaryClientCache = new Map<string, ClientCacheEntry<ConversationLegalSummary>>();
+const legalSummaryClientInflight = new Map<string, Promise<ConversationLegalSummary>>();
+
 export async function askElonAI(
   prompt: string,
   history: { role: "user" | "assistant"; text: string }[],
   locale: Locale = "pl",
-  userContext?: AIUserContext
+  userContext?: AIUserContext,
+  onRateLimited?: (retryAfterSeconds: number) => void
 ): Promise<string> {
+  const cooldown = getGeminiCooldownRemainingSeconds();
+  if (cooldown > 0) {
+    onRateLimited?.(cooldown);
+    return generateExpertLegalResponse(prompt, locale, userContext);
+  }
+
   try {
+    const authHeaders = await getAuthBearerHeaders();
     const response = await fetch("/api/gemini/chat", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders },
       body: JSON.stringify({ prompt, history, locale, userContext }),
     });
+
+    if (response.status === 402) {
+      notifyPaymentRequired();
+      throw new PaymentRequiredError();
+    }
+
+    if (response.status === 429) {
+      const errData = await response.json().catch(() => ({}));
+      const retryAfter = markGeminiRateLimited(
+        Number(errData?.retryAfterSeconds) || parseRetryAfterHeader(response, 8)
+      );
+      onRateLimited?.(retryAfter);
+      return generateExpertLegalResponse(prompt, locale, userContext);
+    }
 
     if (response.ok) {
       const data = await response.json();
@@ -53,6 +122,9 @@ export async function askElonAI(
       }
     }
   } catch (e) {
+    if (e instanceof PaymentRequiredError) {
+      throw e;
+    }
     console.warn("Server /api/gemini/chat call failed, using UK labor law legal engine fallback:", e);
   }
 
@@ -69,52 +141,78 @@ export async function askElonAIStream(
   history: { role: "user" | "assistant"; text: string }[],
   locale: Locale = "pl",
   userContext?: AIUserContext,
-  onChunk?: (accumulatedText: string) => void
+  onChunk?: (accumulatedText: string) => void,
+  onRateLimited?: (retryAfterSeconds: number) => void
 ): Promise<string> {
-  try {
-    const response = await fetch("/api/gemini/chat-stream", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt, history, locale, userContext }),
-    });
+  const activeCooldown = getGeminiCooldownRemainingSeconds();
+  if (activeCooldown > 0) {
+    onRateLimited?.(activeCooldown);
+  } else {
+    try {
+      const authHeaders = await getAuthBearerHeaders();
+      const response = await fetch("/api/gemini/chat-stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({ prompt, history, locale, userContext }),
+      });
 
-    if (response.ok && response.body) {
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder("utf-8");
-      let buffer = "";
-      let accumulated = "";
+      if (response.status === 402) {
+        notifyPaymentRequired();
+        throw new PaymentRequiredError();
+      }
 
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
+      if (response.status === 429) {
+        const errData = await response.json().catch(() => ({}));
+        const retryAfter = markGeminiRateLimited(
+          Number(errData?.retryAfterSeconds) || parseRetryAfterHeader(response, 8)
+        );
+        onRateLimited?.(retryAfter);
+      } else if (response.ok && response.body) {
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buffer = "";
+        let accumulated = "";
 
-        buffer += decoder.decode(value, { stream: true });
-        const events = buffer.split("\n\n");
-        buffer = events.pop() || "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
 
-        for (const evt of events) {
-          const line = evt.trim();
-          if (!line.startsWith("data:")) continue;
-          const jsonStr = line.slice(5).trim();
-          if (!jsonStr) continue;
-          try {
-            const parsed = JSON.parse(jsonStr);
-            if (parsed.chunk) {
-              accumulated += parsed.chunk;
-              onChunk?.(accumulated);
+          buffer += decoder.decode(value, { stream: true });
+          const events = buffer.split("\n\n");
+          buffer = events.pop() || "";
+
+          for (const evt of events) {
+            const line = evt.trim();
+            if (!line.startsWith("data:")) continue;
+            const jsonStr = line.slice(5).trim();
+            if (!jsonStr) continue;
+            try {
+              const parsed = JSON.parse(jsonStr);
+              if (parsed.code === "RATE_LIMIT_EXCEEDED") {
+                const retryAfter = markGeminiRateLimited(Number(parsed.retryAfterSeconds) || 8);
+                onRateLimited?.(retryAfter);
+                break;
+              }
+              if (parsed.chunk) {
+                accumulated += parsed.chunk;
+                onChunk?.(accumulated);
+              }
+            } catch {
+              // Ignore malformed SSE frame
             }
-          } catch {
-            // Ignore malformed SSE frame
           }
         }
-      }
 
-      if (accumulated.trim().length > 0) {
-        return accumulated;
+        if (accumulated.trim().length > 0) {
+          return accumulated;
+        }
       }
+    } catch (e) {
+      if (e instanceof PaymentRequiredError) {
+        throw e;
+      }
+      console.warn("Server /api/gemini/chat-stream failed, streaming from UK labor law fallback engine:", e);
     }
-  } catch (e) {
-    console.warn("Server /api/gemini/chat-stream failed, streaming from UK labor law fallback engine:", e);
   }
 
   // Fallback progressive stream so the UI streams smoothly and completes deterministically
@@ -357,26 +455,66 @@ export async function analyzeLetterSentimentAI(
   locale: Locale = "pl",
   signal?: AbortSignal
 ): Promise<LetterSentimentResult> {
-  try {
-    const response = await fetch("/api/gemini/analyze-letter-sentiment", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ fields, letterPreview, templateTitle, locale }),
-      signal,
-    });
-
-    if (response.ok) {
-      const data: LetterSentimentResult = await response.json();
-      return data;
-    }
-  } catch (err: any) {
-    if (err?.name === "AbortError") {
-      throw err;
-    }
-    console.warn("Background sentiment analysis server call fell back to local engine:", err);
+  const cacheKey = `${locale}|${templateTitle}|${JSON.stringify(fields)}|${letterPreview.slice(0, 1200)}`;
+  const cached = sentimentClientCache.get(cacheKey);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.value;
   }
 
-  return runInstantClientSentimentScan(fields, letterPreview, locale);
+  if (isGeminiCoolingDown()) {
+    return runInstantClientSentimentScan(fields, letterPreview, locale);
+  }
+
+  const inflight = sentimentClientInflight.get(cacheKey);
+  if (inflight) {
+    return inflight;
+  }
+
+  const task = (async (): Promise<LetterSentimentResult> => {
+    try {
+      const authHeaders = await getAuthBearerHeaders();
+      const response = await fetch("/api/gemini/analyze-letter-sentiment", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({ fields, letterPreview, templateTitle, locale }),
+        signal,
+      });
+
+      if (response.status === 402) {
+        notifyPaymentRequired();
+        return runInstantClientSentimentScan(fields, letterPreview, locale);
+      }
+
+      if (response.status === 429) {
+        const errData = await response.json().catch(() => ({}));
+        markGeminiRateLimited(
+          Number(errData?.retryAfterSeconds) || parseRetryAfterHeader(response, 8)
+        );
+        return runInstantClientSentimentScan(fields, letterPreview, locale);
+      }
+
+      if (response.ok) {
+        const data: LetterSentimentResult = await response.json();
+        sentimentClientCache.set(cacheKey, {
+          value: data,
+          expiresAt: Date.now() + 5 * 60 * 1000,
+        });
+        return data;
+      }
+    } catch (err: any) {
+      if (err?.name === "AbortError") {
+        throw err;
+      }
+      console.warn("Background sentiment analysis server call fell back to local engine:", err);
+    }
+
+    return runInstantClientSentimentScan(fields, letterPreview, locale);
+  })().finally(() => {
+    sentimentClientInflight.delete(cacheKey);
+  });
+
+  sentimentClientInflight.set(cacheKey, task);
+  return task;
 }
 
 function generateExpertLegalResponse(
@@ -964,56 +1102,106 @@ export async function fetchConversationLegalSummaryAI(
   messages: ChatMessage[],
   locale: Locale = "pl",
   userContext?: { name?: string; employer?: string; jobTitle?: string; hourlyRate?: number },
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  forceRefresh: boolean = false
 ): Promise<ConversationLegalSummary> {
   const instantSummary = extractInstantLegalSummary(messages, locale);
   if (messages.length <= 1) {
     return instantSummary;
   }
 
-  try {
-    const response = await fetch("/api/gemini/legal-summary", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        messages: messages.map((m) => ({ role: m.role, text: m.text })),
-        locale,
-        userContext,
-      }),
-      signal,
-    });
+  const fingerprint = `${locale}|${messages
+    .slice(-10)
+    .map((m) => `${m.role}:${m.text.trim()}`)
+    .join("||")}`;
 
-    if (response.ok) {
-      const data = await response.json();
-      if (
-        data &&
-        Array.isArray(data.rights) &&
-        data.rights.length > 0 &&
-        Array.isArray(data.deadlines) &&
-        data.deadlines.length > 0
-      ) {
-        return {
-          topicSummary: data.topicSummary || instantSummary.topicSummary,
-          isBaseline: false,
-          rights: data.rights,
-          deadlines: data.deadlines,
-          recommendedTemplateIds:
-            Array.isArray(data.recommendedTemplateIds) && data.recommendedTemplateIds.length > 0
-              ? data.recommendedTemplateIds
-              : instantSummary.recommendedTemplateIds,
-          updatedAt:
-            data.updatedAt ||
-            new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-          source: "ai",
-        };
-      }
-    }
-  } catch (err: any) {
-    if (err?.name === "AbortError") {
-      throw err;
+  if (!forceRefresh) {
+    const cached = legalSummaryClientCache.get(fingerprint);
+    if (cached && Date.now() < cached.expiresAt) {
+      return cached.value;
     }
   }
 
-  return instantSummary;
+  if (isGeminiCoolingDown()) {
+    return instantSummary;
+  }
+
+  if (!forceRefresh) {
+    const inflight = legalSummaryClientInflight.get(fingerprint);
+    if (inflight) {
+      return inflight;
+    }
+  }
+
+  const task = (async (): Promise<ConversationLegalSummary> => {
+    try {
+      const authHeaders = await getAuthBearerHeaders();
+      const response = await fetch("/api/gemini/legal-summary", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({
+          messages: messages.map((m) => ({ role: m.role, text: m.text })),
+          locale,
+          userContext,
+        }),
+        signal,
+      });
+
+      if (response.status === 402) {
+        notifyPaymentRequired();
+        return instantSummary;
+      }
+
+      if (response.status === 429) {
+        const errData = await response.json().catch(() => ({}));
+        markGeminiRateLimited(
+          Number(errData?.retryAfterSeconds) || parseRetryAfterHeader(response, 8)
+        );
+        return instantSummary;
+      }
+
+      if (response.ok) {
+        const data = await response.json();
+        if (
+          data &&
+          Array.isArray(data.rights) &&
+          data.rights.length > 0 &&
+          Array.isArray(data.deadlines) &&
+          data.deadlines.length > 0
+        ) {
+          const result: ConversationLegalSummary = {
+            topicSummary: data.topicSummary || instantSummary.topicSummary,
+            isBaseline: false,
+            rights: data.rights,
+            deadlines: data.deadlines,
+            recommendedTemplateIds:
+              Array.isArray(data.recommendedTemplateIds) && data.recommendedTemplateIds.length > 0
+                ? data.recommendedTemplateIds
+                : instantSummary.recommendedTemplateIds,
+            updatedAt:
+              data.updatedAt ||
+              new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+            source: "ai",
+          };
+          legalSummaryClientCache.set(fingerprint, {
+            value: result,
+            expiresAt: Date.now() + 5 * 60 * 1000,
+          });
+          return result;
+        }
+      }
+    } catch (err: any) {
+      if (err?.name === "AbortError") {
+        throw err;
+      }
+    }
+
+    return instantSummary;
+  })().finally(() => {
+    legalSummaryClientInflight.delete(fingerprint);
+  });
+
+  legalSummaryClientInflight.set(fingerprint, task);
+  return task;
 }
 

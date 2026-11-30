@@ -1,15 +1,35 @@
 import "dotenv/config";
+import fs from "node:fs";
 import http from "node:http";
 import express from "express";
 import cors from "cors";
 import path from "path";
 import { fileURLToPath } from "url";
+import crypto from "node:crypto";
+import Stripe from "stripe";
+import { initializeApp, getApps, getApp } from "firebase-admin/app";
+import type { App as FirebaseAdminApp } from "firebase-admin/app";
+import { getAuth } from "firebase-admin/auth";
+import type { Auth as FirebaseAdminAuth } from "firebase-admin/auth";
+import { getFirestore } from "firebase-admin/firestore";
+import type { Firestore as FirebaseAdminFirestore } from "firebase-admin/firestore";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = 3000;
+function resolveServerPort(): number {
+  const portFlagIdx = process.argv.indexOf("--port");
+  if (portFlagIdx !== -1 && process.argv[portFlagIdx + 1]) {
+    const cliPort = Number(process.argv[portFlagIdx + 1]);
+    if (Number.isFinite(cliPort) && cliPort > 0) return cliPort;
+  }
+  const envPort = Number(process.env.PORT);
+  if (Number.isFinite(envPort) && envPort > 0) return envPort;
+  return 3000;
+}
+
+const PORT = resolveServerPort();
 
 let cachedAiClient: GoogleGenAI | null = null;
 let cachedApiKey = "";
@@ -31,6 +51,832 @@ function getAiClient(): GoogleGenAI | null {
   });
   return cachedAiClient;
 }
+
+// --- KROK 1: Stripe TEST-Mode Configuration (strictly reads from environment secrets) ---
+let cachedStripeClient: Stripe | null = null;
+let cachedStripeKeyFingerprint = "";
+
+interface StripeTestEnvStatus {
+  ready: boolean;
+  error?: string;
+  priceId: string;
+  webhookSecretConfigured: boolean;
+  appUrl: string;
+}
+
+function getNormalizedAppUrl(): string {
+  const raw = (process.env.APP_URL || "").trim();
+  return raw.replace(/\/+$/, "");
+}
+
+function validateStripeTestConfig(): StripeTestEnvStatus {
+  const secretKey = (process.env.STRIPE_SECRET_KEY || "").trim();
+  const webhookSecret = (process.env.STRIPE_WEBHOOK_SECRET || "").trim();
+  const priceId = (process.env.STRIPE_PRICE_ID || "").trim();
+  const appUrl = getNormalizedAppUrl();
+
+  if (!secretKey) {
+    const error =
+      "[Stripe Config] Payments refused: STRIPE_SECRET_KEY is not configured in environment secrets.";
+    console.error(error);
+    return {
+      ready: false,
+      error,
+      priceId,
+      webhookSecretConfigured: Boolean(webhookSecret),
+      appUrl,
+    };
+  }
+
+  if (!secretKey.startsWith("sk_test_")) {
+    const error =
+      "[Stripe Config] Payments refused: STRIPE_SECRET_KEY must be a Stripe TEST mode key starting with 'sk_test_'. Live keys are blocked.";
+    console.error(error);
+    return {
+      ready: false,
+      error,
+      priceId,
+      webhookSecretConfigured: Boolean(webhookSecret),
+      appUrl,
+    };
+  }
+
+  return {
+    ready: true,
+    priceId,
+    webhookSecretConfigured: Boolean(webhookSecret),
+    appUrl,
+  };
+}
+
+function getStripeTestClient(): { stripe: Stripe | null; error?: string } {
+  const status = validateStripeTestConfig();
+  if (!status.ready) {
+    return { stripe: null, error: status.error };
+  }
+
+  const secretKey = (process.env.STRIPE_SECRET_KEY || "").trim();
+  const fingerprint = crypto.createHash("sha256").update(secretKey).digest("hex").slice(0, 12);
+  if (cachedStripeClient && cachedStripeKeyFingerprint === fingerprint) {
+    return { stripe: cachedStripeClient };
+  }
+
+  cachedStripeKeyFingerprint = fingerprint;
+  cachedStripeClient = new Stripe(secretKey);
+  return { stripe: cachedStripeClient };
+}
+
+// --- KROK 2: Firebase Admin SDK, Strict UID Auth & Subscription Store (subscriptions/{uid}) ---
+interface FirebaseAppletConfig {
+  projectId?: string;
+  firestoreDatabaseId?: string;
+}
+
+const VALID_FIREBASE_UID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+let cachedFirebaseConfig: FirebaseAppletConfig | null = null;
+let cachedAdminApp: FirebaseAdminApp | null = null;
+let cachedAdminAuth: FirebaseAdminAuth | null = null;
+let cachedAdminDb: FirebaseAdminFirestore | null = null;
+let adminFirestorePermissionWarned = false;
+
+function loadFirebaseAppletConfig(): FirebaseAppletConfig {
+  if (cachedFirebaseConfig) return cachedFirebaseConfig;
+  try {
+    const cfgPath = path.resolve(__dirname, "firebase-applet-config.json");
+    const raw = fs.readFileSync(cfgPath, "utf-8");
+    const parsed = JSON.parse(raw) as FirebaseAppletConfig;
+    cachedFirebaseConfig = parsed || {};
+  } catch (err) {
+    console.error("[Firebase Admin] Failed to read firebase-applet-config.json:", err);
+    cachedFirebaseConfig = {};
+  }
+  return cachedFirebaseConfig;
+}
+
+function getFirebaseAdminApp(): FirebaseAdminApp | null {
+  if (cachedAdminApp) return cachedAdminApp;
+  const cfg = loadFirebaseAppletConfig();
+  if (!cfg.projectId || cfg.projectId === "remixed-project-id") {
+    console.error("[Firebase Admin] Valid projectId missing in firebase-applet-config.json.");
+    return null;
+  }
+  cachedAdminApp = getApps().length
+    ? getApp()
+    : initializeApp({ projectId: cfg.projectId });
+  return cachedAdminApp;
+}
+
+function getFirebaseAdminAuth(): FirebaseAdminAuth | null {
+  if (cachedAdminAuth) return cachedAdminAuth;
+  const app = getFirebaseAdminApp();
+  if (!app) return null;
+  cachedAdminAuth = getAuth(app);
+  return cachedAdminAuth;
+}
+
+function getFirebaseAdminFirestore(): FirebaseAdminFirestore | null {
+  if (cachedAdminDb) return cachedAdminDb;
+  const app = getFirebaseAdminApp();
+  if (!app) return null;
+  const cfg = loadFirebaseAppletConfig();
+  const dbId = (cfg.firestoreDatabaseId || "").trim();
+  cachedAdminDb =
+    dbId && dbId !== "(default)" && dbId !== "remixed-firestore-database-id"
+      ? getFirestore(app, dbId)
+      : getFirestore(app);
+  return cachedAdminDb;
+}
+
+interface SubscriptionRecord {
+  uid: string;
+  status: string;
+  stripeCustomerId: string | null;
+  stripeSubscriptionId: string | null;
+  paidUntil: string | null;
+  cancelAtPeriodEnd: boolean;
+  updatedAt: string;
+}
+
+interface AuthenticatedRequest extends express.Request {
+  authUser?: {
+    uid: string;
+    email: string;
+    emailVerified: boolean;
+  };
+}
+
+// Server-side in-memory mirror keyed strictly by Firebase uid (plus reverse lookup for webhooks)
+const subscriptionCacheByUid = new Map<string, SubscriptionRecord>();
+const uidByStripeCustomerId = new Map<string, string>();
+const uidByStripeSubscriptionId = new Map<string, string>();
+
+function isValidFirebaseUid(uid: unknown): uid is string {
+  return typeof uid === "string" && VALID_FIREBASE_UID_RE.test(uid.trim());
+}
+
+function isFirestorePermissionError(err: any): boolean {
+  const code = err?.code;
+  const msg = String(err?.message || "").toLowerCase();
+  return (
+    code === 7 ||
+    code === "permission-denied" ||
+    msg.includes("permission_denied") ||
+    msg.includes("missing or insufficient permissions") ||
+    msg.includes("could not load the default credentials")
+  );
+}
+
+function indexSubscriptionRecord(record: SubscriptionRecord) {
+  subscriptionCacheByUid.set(record.uid, record);
+  if (record.stripeCustomerId) {
+    uidByStripeCustomerId.set(record.stripeCustomerId, record.uid);
+  }
+  if (record.stripeSubscriptionId) {
+    uidByStripeSubscriptionId.set(record.stripeSubscriptionId, record.uid);
+  }
+}
+
+function isSubscriptionActive(record: SubscriptionRecord | null | undefined): boolean {
+  if (!record) return false;
+  const status = String(record.status || "").toLowerCase();
+  const paidUntilMs = record.paidUntil ? Date.parse(record.paidUntil) : NaN;
+  const now = Date.now();
+
+  if (status === "active" || status === "trialing") {
+    if (Number.isFinite(paidUntilMs)) {
+      return paidUntilMs > now - 60_000;
+    }
+    return true;
+  }
+
+  // If canceled via portal, access continues until paidUntil expires
+  if (status === "canceled" && Number.isFinite(paidUntilMs) && paidUntilMs > now) {
+    return true;
+  }
+
+  return false;
+}
+
+function extractPaidUntilIsoFromSubscription(sub: any): string | null {
+  if (!sub || typeof sub !== "object") return null;
+  const candidates = [
+    sub.current_period_end,
+    sub?.items?.data?.[0]?.current_period_end,
+    sub.cancel_at,
+    sub.trial_end,
+  ];
+  for (const ts of candidates) {
+    if (typeof ts === "number" && Number.isFinite(ts) && ts > 0) {
+      return new Date(ts * 1000).toISOString();
+    }
+  }
+  return null;
+}
+
+async function readSubscriptionRecord(uid: string): Promise<SubscriptionRecord | null> {
+  if (!isValidFirebaseUid(uid)) return null;
+  const db = getFirebaseAdminFirestore();
+  if (db) {
+    try {
+      const snap = await db.collection("subscriptions").doc(uid).get();
+      if (snap.exists) {
+        const data = snap.data() || {};
+        const rec: SubscriptionRecord = {
+          uid,
+          status: String(data.status || "none"),
+          stripeCustomerId: typeof data.stripeCustomerId === "string" ? data.stripeCustomerId : null,
+          stripeSubscriptionId:
+            typeof data.stripeSubscriptionId === "string" ? data.stripeSubscriptionId : null,
+          paidUntil: typeof data.paidUntil === "string" ? data.paidUntil : null,
+          cancelAtPeriodEnd: Boolean(data.cancelAtPeriodEnd),
+          updatedAt:
+            typeof data.updatedAt === "string" ? data.updatedAt : new Date().toISOString(),
+        };
+        indexSubscriptionRecord(rec);
+        return rec;
+      }
+    } catch (err: any) {
+      if (isFirestorePermissionError(err)) {
+        if (!adminFirestorePermissionWarned) {
+          adminFirestorePermissionWarned = true;
+          console.warn(
+            "[Firebase Admin] Firestore read/write on subscriptions/{uid} returned PERMISSION_DENIED. Using server cache + live Stripe reconciliation until IAM roles/datastore.user is granted."
+          );
+        }
+      } else {
+        console.error("[Subscriptions] Firestore read error:", err?.message || err);
+      }
+    }
+  }
+  return subscriptionCacheByUid.get(uid) || null;
+}
+
+async function saveSubscriptionRecord(record: SubscriptionRecord): Promise<SubscriptionRecord> {
+  const normalized: SubscriptionRecord = {
+    uid: record.uid,
+    status: String(record.status || "none"),
+    stripeCustomerId: record.stripeCustomerId || null,
+    stripeSubscriptionId: record.stripeSubscriptionId || null,
+    paidUntil: record.paidUntil || null,
+    cancelAtPeriodEnd: Boolean(record.cancelAtPeriodEnd),
+    updatedAt: record.updatedAt || new Date().toISOString(),
+  };
+
+  indexSubscriptionRecord(normalized);
+
+  const db = getFirebaseAdminFirestore();
+  if (db) {
+    try {
+      await db
+        .collection("subscriptions")
+        .doc(normalized.uid)
+        .set(
+          {
+            status: normalized.status,
+            stripeCustomerId: normalized.stripeCustomerId,
+            stripeSubscriptionId: normalized.stripeSubscriptionId,
+            paidUntil: normalized.paidUntil,
+            cancelAtPeriodEnd: normalized.cancelAtPeriodEnd,
+            updatedAt: normalized.updatedAt,
+          },
+          { merge: true }
+        );
+    } catch (err: any) {
+      if (isFirestorePermissionError(err)) {
+        if (!adminFirestorePermissionWarned) {
+          adminFirestorePermissionWarned = true;
+          console.warn(
+            "[Firebase Admin] Firestore write to subscriptions/{uid} returned PERMISSION_DENIED. Subscription state cached in server memory and reconciled with Stripe."
+          );
+        }
+      } else {
+        console.error("[Subscriptions] Firestore write error:", err?.message || err);
+      }
+    }
+  }
+
+  return normalized;
+}
+
+async function findUidByStripeIds(
+  stripeCustomerId?: string | null,
+  stripeSubscriptionId?: string | null
+): Promise<string | null> {
+  if (stripeSubscriptionId && uidByStripeSubscriptionId.has(stripeSubscriptionId)) {
+    return uidByStripeSubscriptionId.get(stripeSubscriptionId) || null;
+  }
+  if (stripeCustomerId && uidByStripeCustomerId.has(stripeCustomerId)) {
+    return uidByStripeCustomerId.get(stripeCustomerId) || null;
+  }
+
+  const db = getFirebaseAdminFirestore();
+  if (db) {
+    try {
+      if (stripeSubscriptionId) {
+        const subSnap = await db
+          .collection("subscriptions")
+          .where("stripeSubscriptionId", "==", stripeSubscriptionId)
+          .limit(1)
+          .get();
+        if (!subSnap.empty) {
+          const foundUid = subSnap.docs[0].id;
+          uidByStripeSubscriptionId.set(stripeSubscriptionId, foundUid);
+          return foundUid;
+        }
+      }
+      if (stripeCustomerId) {
+        const custSnap = await db
+          .collection("subscriptions")
+          .where("stripeCustomerId", "==", stripeCustomerId)
+          .limit(1)
+          .get();
+        if (!custSnap.empty) {
+          const foundUid = custSnap.docs[0].id;
+          uidByStripeCustomerId.set(stripeCustomerId, foundUid);
+          return foundUid;
+        }
+      }
+    } catch (err: any) {
+      if (!isFirestorePermissionError(err)) {
+        console.error("[Subscriptions] Lookup query error:", err?.message || err);
+      }
+    }
+  }
+
+  return null;
+}
+
+async function syncStripeSubscriptionToUid(
+  uid: string,
+  sub: Stripe.Subscription,
+  fallbackCustomerId?: string | null
+): Promise<SubscriptionRecord> {
+  const customerId =
+    typeof sub.customer === "string"
+      ? sub.customer
+      : sub.customer?.id || fallbackCustomerId || null;
+
+  const status = String(sub.status || "none");
+  const paidUntil = extractPaidUntilIsoFromSubscription(sub);
+
+  return saveSubscriptionRecord({
+    uid,
+    status,
+    stripeCustomerId: customerId,
+    stripeSubscriptionId: sub.id,
+    paidUntil,
+    cancelAtPeriodEnd: Boolean(sub.cancel_at_period_end),
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+async function reconcileSubscriptionWithStripe(
+  uid: string,
+  email: string,
+  existingRecord: SubscriptionRecord | null,
+  explicitSessionId?: string
+): Promise<SubscriptionRecord | null> {
+  const { stripe } = getStripeTestClient();
+  if (!stripe) return existingRecord;
+
+  try {
+    // 1. If a specific Checkout Session ID was returned in ?platnosc=ok&session_id=cs_test_...
+    if (explicitSessionId && /^cs_test_[a-zA-Z0-9_]+$/.test(explicitSessionId)) {
+      try {
+        const session = await stripe.checkout.sessions.retrieve(explicitSessionId, {
+          expand: ["subscription"],
+        });
+        const sessionUid = session.client_reference_id || session.metadata?.firebaseUid;
+        if (sessionUid === uid) {
+          const customerId =
+            typeof session.customer === "string"
+              ? session.customer
+              : session.customer?.id || existingRecord?.stripeCustomerId || null;
+          if (session.subscription && typeof session.subscription !== "string") {
+            return await syncStripeSubscriptionToUid(uid, session.subscription, customerId);
+          }
+          if (typeof session.subscription === "string") {
+            const sub = await stripe.subscriptions.retrieve(session.subscription);
+            return await syncStripeSubscriptionToUid(uid, sub, customerId);
+          }
+        }
+      } catch (err: any) {
+        console.warn("[Stripe Reconcile] Explicit session lookup skipped:", err?.message || err);
+      }
+    }
+
+    // 2. If we already know the Stripe subscription ID, refresh it directly
+    if (existingRecord?.stripeSubscriptionId) {
+      try {
+        const sub = await stripe.subscriptions.retrieve(existingRecord.stripeSubscriptionId);
+        return await syncStripeSubscriptionToUid(uid, sub, existingRecord.stripeCustomerId);
+      } catch (err: any) {
+        console.warn("[Stripe Reconcile] Existing subscription refresh skipped:", err?.message || err);
+      }
+    }
+
+    // 3. Check recent checkout sessions matching client_reference_id === uid
+    const sessions = await stripe.checkout.sessions.list({ limit: 25 });
+    const matchingSession = sessions.data.find(
+      (s) =>
+        (s.client_reference_id === uid || s.metadata?.firebaseUid === uid) &&
+        s.mode === "subscription" &&
+        Boolean(s.subscription)
+    );
+    if (matchingSession?.subscription) {
+      const subId =
+        typeof matchingSession.subscription === "string"
+          ? matchingSession.subscription
+          : matchingSession.subscription.id;
+      const customerId =
+        typeof matchingSession.customer === "string"
+          ? matchingSession.customer
+          : matchingSession.customer?.id || null;
+      const sub = await stripe.subscriptions.retrieve(subId);
+      return await syncStripeSubscriptionToUid(uid, sub, customerId);
+    }
+
+    // 4. Fallback: check Stripe customer by verified email + matching metadata.firebaseUid
+    if (email) {
+      const customers = await stripe.customers.list({ email, limit: 5 });
+      for (const cust of customers.data) {
+        if (cust.metadata?.firebaseUid && cust.metadata.firebaseUid !== uid) {
+          continue;
+        }
+        const subs = await stripe.subscriptions.list({
+          customer: cust.id,
+          status: "all",
+          limit: 5,
+        });
+        const bestSub =
+          subs.data.find(
+            (s) =>
+              (!s.metadata?.firebaseUid || s.metadata.firebaseUid === uid) &&
+              (s.status === "active" || s.status === "trialing")
+          ) ||
+          subs.data.find((s) => s.metadata?.firebaseUid === uid);
+
+        if (bestSub) {
+          return await syncStripeSubscriptionToUid(uid, bestSub, cust.id);
+        }
+      }
+    }
+  } catch (err: any) {
+    console.warn("[Stripe Reconcile] Could not reconcile with Stripe:", err?.message || err);
+  }
+
+  return existingRecord;
+}
+
+async function requireFirebaseAuth(
+  req: AuthenticatedRequest,
+  res: express.Response,
+  next: express.NextFunction
+): Promise<void> {
+  const authHeader = String(req.headers.authorization || "").trim();
+  if (!authHeader.startsWith("Bearer ")) {
+    res.status(401).json({
+      error: "Authentication required. Missing Bearer token.",
+      code: "AUTH_REQUIRED",
+    });
+    return;
+  }
+
+  const idToken = authHeader.slice(7).trim();
+  if (!idToken || idToken.length > 8192) {
+    res.status(401).json({
+      error: "Invalid authentication token.",
+      code: "INVALID_AUTH_TOKEN",
+    });
+    return;
+  }
+
+  const adminAuth = getFirebaseAdminAuth();
+  if (!adminAuth) {
+    res.status(503).json({
+      error: "Firebase authentication verifier is unavailable on server.",
+      code: "AUTH_UNAVAILABLE",
+    });
+    return;
+  }
+
+  try {
+    const decoded = await adminAuth.verifyIdToken(idToken);
+    if (!isValidFirebaseUid(decoded.uid)) {
+      res.status(401).json({
+        error: "Invalid Firebase UID in authentication token.",
+        code: "INVALID_UID",
+      });
+      return;
+    }
+
+    req.authUser = {
+      uid: decoded.uid,
+      email: typeof decoded.email === "string" ? decoded.email : "",
+      emailVerified: Boolean(decoded.email_verified),
+    };
+    next();
+  } catch (err: any) {
+    console.warn("[Auth] Firebase ID token verification failed:", err?.code || err?.message);
+    res.status(401).json({
+      error: "Session expired or invalid authentication token.",
+      code: "INVALID_AUTH_TOKEN",
+    });
+  }
+}
+
+async function requireActiveSubscription(
+  req: AuthenticatedRequest,
+  res: express.Response,
+  next: express.NextFunction
+): Promise<void> {
+  const authUser = req.authUser;
+  if (!authUser || !isValidFirebaseUid(authUser.uid)) {
+    res.status(401).json({
+      error: "Authentication required.",
+      code: "AUTH_REQUIRED",
+    });
+    return;
+  }
+
+  let record = await readSubscriptionRecord(authUser.uid);
+  if (!isSubscriptionActive(record)) {
+    // Reconcile once with Stripe in case webhook arrived slightly late
+    record = await reconcileSubscriptionWithStripe(authUser.uid, authUser.email, record);
+  }
+
+  if (!isSubscriptionActive(record)) {
+    res.status(402).json({
+      error: "Active Ask Elon PRO subscription required to use this feature.",
+      code: "PAYMENT_REQUIRED",
+      active: false,
+      paidUntil: record?.paidUntil || null,
+    });
+    return;
+  }
+
+  next();
+}
+
+class GeminiRateLimitError extends Error {
+  status = 429;
+  code = "RATE_LIMIT_EXCEEDED";
+  retryAfterSeconds: number;
+
+  constructor(retryAfterSeconds: number, message?: string) {
+    super(message || `Rate limit exceeded. Please retry in ${retryAfterSeconds}s.`);
+    this.name = "GeminiRateLimitError";
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
+function getErrorStatus(err: any): number | undefined {
+  const candidates = [
+    err?.status,
+    err?.statusCode,
+    err?.code,
+    err?.error?.code,
+    err?.response?.status,
+  ];
+  for (const c of candidates) {
+    const num = Number(c);
+    if (Number.isFinite(num) && num >= 100 && num < 600) {
+      return num;
+    }
+  }
+  return undefined;
+}
+
+function isRateLimitError(err: any): boolean {
+  if (!err) return false;
+  if (err instanceof GeminiRateLimitError) return true;
+  const status = getErrorStatus(err);
+  if (status === 429) return true;
+  const text = `${err?.message || ""} ${err?.statusText || ""} ${err?.error?.status || ""} ${err?.error?.message || ""}`.toLowerCase();
+  return (
+    text.includes("resource_exhausted") ||
+    text.includes("rate exceeded") ||
+    text.includes("rate limit") ||
+    text.includes("too many requests") ||
+    text.includes("quota exceeded") ||
+    text.includes("exceeded your current quota") ||
+    text.includes("429")
+  );
+}
+
+function isTransientServerError(err: any): boolean {
+  if (!err) return false;
+  const status = getErrorStatus(err);
+  if (status === 500 || status === 502 || status === 503 || status === 504) return true;
+  const text = `${err?.message || ""} ${err?.error?.status || ""}`.toLowerCase();
+  return (
+    text.includes("unavailable") ||
+    text.includes("overloaded") ||
+    text.includes("temporarily unavailable") ||
+    text.includes("deadline exceeded")
+  );
+}
+
+function extractRetryAfterSeconds(err: any, fallbackSeconds: number = 8): number {
+  const headerVal =
+    err?.headers?.get?.("retry-after") ||
+    err?.response?.headers?.get?.("retry-after") ||
+    err?.response?.headers?.["retry-after"];
+  if (headerVal) {
+    const parsedNum = Number(headerVal);
+    if (Number.isFinite(parsedNum) && parsedNum > 0) {
+      return Math.max(2, Math.min(45, Math.ceil(parsedNum)));
+    }
+  }
+  const msg = String(err?.message || err?.error?.message || "");
+  const secMatch = msg.match(/retry(?:\s+in|\s+after)?\s+(\d+(?:\.\d+)?)\s*s/i);
+  if (secMatch) {
+    const parsed = Math.ceil(Number(secMatch[1]));
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.max(2, Math.min(45, parsed));
+    }
+  }
+  return fallbackSeconds;
+}
+
+// Shared pacing & cooldown state across Gemini endpoints to prevent request bursts
+let upstreamCooldownUntilMs = 0;
+let lastGeminiDispatchMs = 0;
+let pacingChain: Promise<void> = Promise.resolve();
+const MIN_GEMINI_SPACING_MS = 280;
+
+function getRemainingCooldownSeconds(): number {
+  const diff = upstreamCooldownUntilMs - Date.now();
+  return diff > 0 ? Math.ceil(diff / 1000) : 0;
+}
+
+function recordUpstreamRateLimit(retryAfterSeconds: number): number {
+  const clamped = Math.max(3, Math.min(25, Math.ceil(retryAfterSeconds)));
+  const until = Date.now() + clamped * 1000;
+  if (until > upstreamCooldownUntilMs) {
+    upstreamCooldownUntilMs = until;
+  }
+  return clamped;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function acquireGeminiSlot(): Promise<void> {
+  const previous = pacingChain;
+  let release!: () => void;
+  pacingChain = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await previous;
+  try {
+    const elapsed = Date.now() - lastGeminiDispatchMs;
+    if (elapsed < MIN_GEMINI_SPACING_MS) {
+      await sleep(MIN_GEMINI_SPACING_MS - elapsed);
+    }
+    lastGeminiDispatchMs = Date.now();
+  } finally {
+    release();
+  }
+}
+
+async function callGeminiWithBackoff<T>(
+  operation: () => Promise<T>,
+  options: {
+    maxRetries?: number;
+    allowDuringCooldown?: boolean;
+    endpointLabel?: string;
+  } = {}
+): Promise<T> {
+  const { maxRetries = 2, allowDuringCooldown = false, endpointLabel = "gemini" } = options;
+
+  const remainingCooldown = getRemainingCooldownSeconds();
+  if (remainingCooldown > 0 && !allowDuringCooldown) {
+    throw new GeminiRateLimitError(
+      remainingCooldown,
+      `Gemini API is cooling down after rate limit (${endpointLabel}). Retry in ${remainingCooldown}s.`
+    );
+  }
+
+  let attempt = 0;
+  while (true) {
+    await acquireGeminiSlot();
+    try {
+      return await operation();
+    } catch (err: any) {
+      if (isRateLimitError(err)) {
+        const retryAfter = extractRetryAfterSeconds(err, 6);
+        if (attempt < maxRetries && retryAfter <= 8) {
+          const backoffMs = Math.min(
+            6500,
+            Math.round(1100 * Math.pow(2, attempt) + Math.random() * 450)
+          );
+          console.warn(
+            `[${endpointLabel}] Upstream rate limit (attempt ${attempt + 1}/${maxRetries + 1}), backing off ${backoffMs}ms...`
+          );
+          await sleep(backoffMs);
+          attempt += 1;
+          continue;
+        }
+        const cooldownSec = recordUpstreamRateLimit(retryAfter);
+        throw new GeminiRateLimitError(
+          cooldownSec,
+          `Rate limit reached on ${endpointLabel}. Please retry in ${cooldownSec}s.`
+        );
+      }
+
+      if (isTransientServerError(err) && attempt < maxRetries) {
+        const backoffMs = Math.round(900 * Math.pow(2, attempt) + Math.random() * 350);
+        console.warn(
+          `[${endpointLabel}] Transient upstream error (attempt ${attempt + 1}/${maxRetries + 1}), retrying in ${backoffMs}ms...`
+        );
+        await sleep(backoffMs);
+        attempt += 1;
+        continue;
+      }
+
+      throw err;
+    }
+  }
+}
+
+function sendRateLimitResponse(res: express.Response, retryAfterSeconds: number, message?: string) {
+  const clamped = Math.max(2, Math.min(60, Math.ceil(retryAfterSeconds)));
+  res.setHeader("Retry-After", String(clamped));
+  res.status(429).json({
+    error: message || "Rate limit temporarily exceeded. Please wait a few seconds and try again.",
+    code: "RATE_LIMIT_EXCEEDED",
+    retryAfterSeconds: clamped,
+  });
+}
+
+// Lightweight TTL cache + in-flight deduplication for idempotent Gemini background endpoints
+interface CacheEntry<T> {
+  value: T;
+  expiresAt: number;
+}
+
+class ResponseCache<T> {
+  private store = new Map<string, CacheEntry<T>>();
+  private inflight = new Map<string, Promise<T>>();
+  private maxEntries: number;
+  private ttlMs: number;
+
+  constructor(ttlMs: number = 5 * 60 * 1000, maxEntries: number = 120) {
+    this.ttlMs = ttlMs;
+    this.maxEntries = maxEntries;
+  }
+
+  get(key: string): T | undefined {
+    const entry = this.store.get(key);
+    if (!entry) return undefined;
+    if (Date.now() > entry.expiresAt) {
+      this.store.delete(key);
+      return undefined;
+    }
+    return entry.value;
+  }
+
+  set(key: string, value: T) {
+    if (this.store.size >= this.maxEntries) {
+      const oldestKey = this.store.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.store.delete(oldestKey);
+      }
+    }
+    this.store.set(key, { value, expiresAt: Date.now() + this.ttlMs });
+  }
+
+  async getOrCompute(key: string, compute: () => Promise<T>): Promise<T> {
+    const cached = this.get(key);
+    if (cached !== undefined) return cached;
+
+    const existing = this.inflight.get(key);
+    if (existing) return existing;
+
+    const promise = compute()
+      .then((result) => {
+        this.set(key, result);
+        return result;
+      })
+      .finally(() => {
+        this.inflight.delete(key);
+      });
+
+    this.inflight.set(key, promise);
+    return promise;
+  }
+}
+
+function hashPayload(input: string): string {
+  return crypto.createHash("sha256").update(input).digest("hex").slice(0, 24);
+}
+
+const legalSummaryCache = new ResponseCache<Record<string, unknown>>(5 * 60 * 1000, 100);
+const sentimentCache = new ResponseCache<Record<string, unknown>>(5 * 60 * 1000, 120);
+const docTypeCache = new ResponseCache<Record<string, unknown>>(10 * 60 * 1000, 80);
 
 const ELON_SYSTEM_INSTRUCTION = `You are Elon – a confident, street-smart male Tactical Worker Negotiator & UK Employment Law Companion ("ask Elon").
 You speak fluently in Polish (Polski), English, and Romanian (Română), always replying in the language requested by the user.
@@ -289,12 +1135,344 @@ async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
   app.use(cors());
+
+  // KROK 2: Stripe Webhook MUST receive raw Buffer body BEFORE express.json() parses JSON
+  app.post(
+    "/api/payments/webhook",
+    express.raw({ type: "application/json" }),
+    async (req, res) => {
+      const { stripe, error: stripeConfigError } = getStripeTestClient();
+      if (!stripe) {
+        res.status(503).json({ error: stripeConfigError || "Stripe TEST mode not configured." });
+        return;
+      }
+
+      const webhookSecret = (process.env.STRIPE_WEBHOOK_SECRET || "").trim();
+      if (!webhookSecret) {
+        console.error("[Stripe Webhook] Refused: STRIPE_WEBHOOK_SECRET is not configured.");
+        res.status(503).json({ error: "STRIPE_WEBHOOK_SECRET not configured on server." });
+        return;
+      }
+
+      const signature = req.headers["stripe-signature"];
+      if (!signature || typeof signature !== "string") {
+        res.status(400).json({ error: "Missing stripe-signature header." });
+        return;
+      }
+
+      let event: Stripe.Event;
+      try {
+        event = stripe.webhooks.constructEvent(req.body, signature, webhookSecret);
+      } catch (err: any) {
+        console.warn("[Stripe Webhook] Signature verification failed:", err?.message);
+        res.status(400).json({ error: "Webhook signature verification failed." });
+        return;
+      }
+
+      try {
+        switch (event.type) {
+          case "checkout.session.completed": {
+            const session = event.data.object as Stripe.Checkout.Session;
+            const customerId =
+              typeof session.customer === "string"
+                ? session.customer
+                : session.customer?.id || null;
+            const subscriptionId =
+              typeof session.subscription === "string"
+                ? session.subscription
+                : session.subscription?.id || null;
+
+            const uidCandidate =
+              session.client_reference_id ||
+              session.metadata?.firebaseUid ||
+              (await findUidByStripeIds(customerId, subscriptionId));
+
+            if (isValidFirebaseUid(uidCandidate)) {
+              if (customerId) {
+                try {
+                  await stripe.customers.update(customerId, {
+                    metadata: { firebaseUid: uidCandidate },
+                  });
+                } catch {
+                  // Non-fatal metadata enrichment
+                }
+              }
+
+              if (subscriptionId) {
+                const sub = await stripe.subscriptions.retrieve(subscriptionId);
+                await syncStripeSubscriptionToUid(uidCandidate, sub, customerId);
+              } else {
+                await saveSubscriptionRecord({
+                  uid: uidCandidate,
+                  status: session.payment_status === "paid" ? "active" : "incomplete",
+                  stripeCustomerId: customerId,
+                  stripeSubscriptionId: null,
+                  paidUntil: null,
+                  cancelAtPeriodEnd: false,
+                  updatedAt: new Date().toISOString(),
+                });
+              }
+            } else {
+              console.warn("[Stripe Webhook] checkout.session.completed without valid firebase uid");
+            }
+            break;
+          }
+
+          case "customer.subscription.updated":
+          case "customer.subscription.deleted": {
+            const sub = event.data.object as Stripe.Subscription;
+            const customerId =
+              typeof sub.customer === "string" ? sub.customer : sub.customer?.id || null;
+
+            let uidCandidate: string | null =
+              sub.metadata?.firebaseUid ||
+              (await findUidByStripeIds(customerId, sub.id));
+
+            if (!uidCandidate && customerId) {
+              try {
+                const customer = await stripe.customers.retrieve(customerId);
+                if (!("deleted" in customer && customer.deleted)) {
+                  uidCandidate = customer.metadata?.firebaseUid || null;
+                }
+              } catch {
+                // Ignore customer lookup failure
+              }
+            }
+
+            if (isValidFirebaseUid(uidCandidate)) {
+              await syncStripeSubscriptionToUid(uidCandidate, sub, customerId);
+            } else {
+              console.warn(`[Stripe Webhook] ${event.type} without matching firebase uid`);
+            }
+            break;
+          }
+
+          case "invoice.paid":
+          case "invoice.payment_failed": {
+            const invoice = event.data.object as any;
+            const customerId =
+              typeof invoice.customer === "string"
+                ? invoice.customer
+                : invoice.customer?.id || null;
+            const subscriptionId =
+              typeof invoice.subscription === "string"
+                ? invoice.subscription
+                : invoice.subscription?.id ||
+                  invoice.parent?.subscription_details?.subscription ||
+                  null;
+
+            let uidCandidate: string | null =
+              invoice.subscription_details?.metadata?.firebaseUid ||
+              invoice.parent?.subscription_details?.metadata?.firebaseUid ||
+              (await findUidByStripeIds(customerId, subscriptionId));
+
+            if (!uidCandidate && customerId) {
+              try {
+                const customer = await stripe.customers.retrieve(customerId);
+                if (!("deleted" in customer && customer.deleted)) {
+                  uidCandidate = customer.metadata?.firebaseUid || null;
+                }
+              } catch {
+                // Ignore customer lookup failure
+              }
+            }
+
+            if (isValidFirebaseUid(uidCandidate)) {
+              if (subscriptionId) {
+                const sub = await stripe.subscriptions.retrieve(String(subscriptionId));
+                await syncStripeSubscriptionToUid(uidCandidate, sub, customerId);
+              } else {
+                const existing = await readSubscriptionRecord(uidCandidate);
+                await saveSubscriptionRecord({
+                  uid: uidCandidate,
+                  status: event.type === "invoice.paid" ? "active" : "past_due",
+                  stripeCustomerId: customerId || existing?.stripeCustomerId || null,
+                  stripeSubscriptionId: existing?.stripeSubscriptionId || null,
+                  paidUntil: existing?.paidUntil || null,
+                  cancelAtPeriodEnd: existing?.cancelAtPeriodEnd || false,
+                  updatedAt: new Date().toISOString(),
+                });
+              }
+            } else {
+              console.warn(`[Stripe Webhook] ${event.type} without matching firebase uid`);
+            }
+            break;
+          }
+
+          default:
+            // Unhandled Stripe event types acknowledged with 200
+            break;
+        }
+
+        res.status(200).json({ received: true });
+      } catch (err: any) {
+        console.error(`[Stripe Webhook] Error handling ${event.type}:`, err?.message || err);
+        res.status(500).json({ error: "Failed to process webhook event." });
+      }
+    }
+  );
+
   app.use(express.json({ limit: "15mb" }));
 
   // 0. Lightweight Health & Connectivity Probe Endpoint
   app.get("/api/health", (_req, res) => {
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
     res.status(200).json({ status: "ok", timestamp: new Date().toISOString() });
+  });
+
+  // --- KROK 2: Authenticated Stripe Subscription Endpoints ---
+  app.post("/api/payments/checkout", requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    const authUser = req.authUser!;
+    const stripeStatus = validateStripeTestConfig();
+    const { stripe, error: stripeError } = getStripeTestClient();
+
+    if (!stripe || !stripeStatus.ready) {
+      res.status(503).json({
+        error: stripeError || "Stripe TEST mode is not configured on the server.",
+        code: "STRIPE_NOT_CONFIGURED",
+      });
+      return;
+    }
+
+    if (!stripeStatus.priceId) {
+      console.error("[Stripe Checkout] Refused: STRIPE_PRICE_ID is not configured.");
+      res.status(503).json({
+        error: "STRIPE_PRICE_ID is not configured in server environment secrets.",
+        code: "STRIPE_PRICE_MISSING",
+      });
+      return;
+    }
+
+    if (!stripeStatus.appUrl) {
+      console.error("[Stripe Checkout] Refused: APP_URL is not configured.");
+      res.status(503).json({
+        error: "APP_URL is not configured in server environment secrets.",
+        code: "APP_URL_MISSING",
+      });
+      return;
+    }
+
+    try {
+      const existing = await readSubscriptionRecord(authUser.uid);
+
+      const sessionParams: Stripe.Checkout.SessionCreateParams = {
+        mode: "subscription",
+        line_items: [{ price: stripeStatus.priceId, quantity: 1 }],
+        client_reference_id: authUser.uid,
+        allow_promotion_codes: true,
+        success_url: `${stripeStatus.appUrl}/?platnosc=ok&session_id={CHECKOUT_SESSION_ID}`,
+        cancel_url: `${stripeStatus.appUrl}/?platnosc=anulowano`,
+        metadata: {
+          firebaseUid: authUser.uid,
+        },
+        subscription_data: {
+          metadata: {
+            firebaseUid: authUser.uid,
+          },
+        },
+      };
+
+      if (existing?.stripeCustomerId) {
+        sessionParams.customer = existing.stripeCustomerId;
+      } else if (authUser.email) {
+        sessionParams.customer_email = authUser.email;
+      }
+
+      const session = await stripe.checkout.sessions.create(sessionParams);
+      if (!session.url) {
+        res.status(500).json({ error: "Stripe Checkout Session did not return a redirect URL." });
+        return;
+      }
+
+      res.json({ url: session.url });
+    } catch (err: any) {
+      console.error("[Stripe Checkout] Session creation error:", err?.message || err);
+      res.status(500).json({
+        error: "Failed to initialize Stripe Checkout session.",
+        code: "STRIPE_CHECKOUT_ERROR",
+      });
+    }
+  });
+
+  app.get("/api/payments/status", requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    const authUser = req.authUser!;
+    const explicitSessionId =
+      typeof req.query.session_id === "string" ? req.query.session_id.trim() : undefined;
+    const forceReconcile = req.query.reconcile === "1" || Boolean(explicitSessionId);
+
+    const stripeStatus = validateStripeTestConfig();
+    let record = await readSubscriptionRecord(authUser.uid);
+
+    // If webhook has not arrived yet (or user returned from Checkout), query Stripe server-side
+    if ((!isSubscriptionActive(record) || forceReconcile) && stripeStatus.ready) {
+      record = await reconcileSubscriptionWithStripe(
+        authUser.uid,
+        authUser.email,
+        record,
+        explicitSessionId
+      );
+    }
+
+    const active = isSubscriptionActive(record);
+    res.json({
+      active,
+      status: record?.status || "none",
+      paidUntil: record?.paidUntil || null,
+      cancelAtPeriodEnd: Boolean(record?.cancelAtPeriodEnd),
+      hasBillingPortal: Boolean(record?.stripeCustomerId),
+      stripeConfigured: stripeStatus.ready,
+    });
+  });
+
+  app.post("/api/payments/portal", requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    const authUser = req.authUser!;
+    const stripeStatus = validateStripeTestConfig();
+    const { stripe, error: stripeError } = getStripeTestClient();
+
+    if (!stripe || !stripeStatus.ready) {
+      res.status(503).json({
+        error: stripeError || "Stripe TEST mode is not configured on the server.",
+        code: "STRIPE_NOT_CONFIGURED",
+      });
+      return;
+    }
+
+    if (!stripeStatus.appUrl) {
+      res.status(503).json({
+        error: "APP_URL is not configured in server environment secrets.",
+        code: "APP_URL_MISSING",
+      });
+      return;
+    }
+
+    try {
+      let record = await readSubscriptionRecord(authUser.uid);
+      if (!record?.stripeCustomerId) {
+        record = await reconcileSubscriptionWithStripe(authUser.uid, authUser.email, record);
+      }
+
+      if (!record?.stripeCustomerId) {
+        res.status(404).json({
+          error: "No Stripe billing profile found for this account yet.",
+          code: "NO_STRIPE_CUSTOMER",
+        });
+        return;
+      }
+
+      const portalSession = await stripe.billingPortal.sessions.create({
+        customer: record.stripeCustomerId,
+        return_url: `${stripeStatus.appUrl}/`,
+      });
+
+      res.json({ url: portalSession.url });
+    } catch (err: any) {
+      console.error("[Stripe Portal] Session creation error:", err?.message || err);
+      res.status(500).json({
+        error: "Failed to create Stripe Billing Portal session.",
+        code: "STRIPE_PORTAL_ERROR",
+      });
+    }
   });
 
   // 0b. Server-side Profile Synchronization Store (persists profile changes beyond browser localStorage)
@@ -338,8 +1516,8 @@ async function startServer() {
   app.put("/api/profile", handleSaveProfile);
   app.post("/api/profile", handleSaveProfile);
 
-  // 1. Server-side Gemini Chat Endpoint
-  app.post("/api/gemini/chat", async (req, res) => {
+  // 1. Server-side Gemini Chat Endpoint (Protected by Firebase Auth + Active Subscription 402 Gate)
+  app.post("/api/gemini/chat", requireFirebaseAuth, requireActiveSubscription, async (req, res) => {
     try {
       const { prompt, history = [], locale = "pl", userContext } = req.body || {};
       if (!prompt || typeof prompt !== "string") {
@@ -394,17 +1572,30 @@ Always write the conversational explanation in ${langName}, and generate the for
         { role: "user", parts: [{ text: prompt }] },
       ];
 
-      const response = await ai.models.generateContent({
-        model: "gemini-4-hydrogen",
-        contents,
-        config: {
-          systemInstruction: ELON_SYSTEM_INSTRUCTION + contextSnippet,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
-      });
+      const response = await callGeminiWithBackoff(
+        () =>
+          ai.models.generateContent({
+            model: "gemini-4-hydrogen",
+            contents,
+            config: {
+              systemInstruction: ELON_SYSTEM_INSTRUCTION + contextSnippet,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          }),
+        { maxRetries: 2, allowDuringCooldown: true, endpointLabel: "/api/gemini/chat" }
+      );
 
       res.json({ text: response.text || "" });
     } catch (err: any) {
+      if (isRateLimitError(err)) {
+        const retryAfter =
+          err instanceof GeminiRateLimitError
+            ? err.retryAfterSeconds
+            : extractRetryAfterSeconds(err, 8);
+        console.warn(`[chat] Rate limited, retryAfter=${retryAfter}s`);
+        sendRateLimitResponse(res, retryAfter);
+        return;
+      }
       console.error("Error in /api/gemini/chat:", err);
       res.status(500).json({
         error: err?.message || "Failed to generate Gemini chat response",
@@ -412,8 +1603,8 @@ Always write the conversational explanation in ${langName}, and generate the for
     }
   });
 
-  // 1b. Server-side Gemini Streaming Chat Endpoint (SSE)
-  app.post("/api/gemini/chat-stream", async (req, res) => {
+  // 1b. Server-side Gemini Streaming Chat Endpoint (SSE, Protected by 402 Gate)
+  app.post("/api/gemini/chat-stream", requireFirebaseAuth, requireActiveSubscription, async (req, res) => {
     try {
       const { prompt, history = [], locale = "pl", userContext } = req.body || {};
       if (!prompt || typeof prompt !== "string") {
@@ -471,18 +1662,22 @@ Always write the conversational explanation in ${langName}, and generate the for
         { role: "user", parts: [{ text: prompt }] },
       ];
 
+      const streamResponse = await callGeminiWithBackoff(
+        () =>
+          ai.models.generateContentStream({
+            model: "gemini-4-hydrogen",
+            contents,
+            config: {
+              systemInstruction: ELON_SYSTEM_INSTRUCTION + contextSnippet,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          }),
+        { maxRetries: 2, allowDuringCooldown: true, endpointLabel: "/api/gemini/chat-stream" }
+      );
+
       res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
       res.setHeader("Cache-Control", "no-cache, no-transform");
       res.setHeader("Connection", "keep-alive");
-
-      const streamResponse = await ai.models.generateContentStream({
-        model: "gemini-4-hydrogen",
-        contents,
-        config: {
-          systemInstruction: ELON_SYSTEM_INSTRUCTION + contextSnippet,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
-      });
 
       for await (const chunk of streamResponse) {
         const chunkText = chunk.text || "";
@@ -494,6 +1689,27 @@ Always write the conversational explanation in ${langName}, and generate the for
       res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
       res.end();
     } catch (err: any) {
+      if (isRateLimitError(err)) {
+        const retryAfter =
+          err instanceof GeminiRateLimitError
+            ? err.retryAfterSeconds
+            : extractRetryAfterSeconds(err, 8);
+        console.warn(`[chat-stream] Rate limited, retryAfter=${retryAfter}s`);
+        if (!res.headersSent) {
+          sendRateLimitResponse(res, retryAfter);
+        } else {
+          res.write(
+            `data: ${JSON.stringify({
+              error: "Rate limit temporarily exceeded.",
+              code: "RATE_LIMIT_EXCEEDED",
+              retryAfterSeconds: retryAfter,
+              done: true,
+            })}\n\n`
+          );
+          res.end();
+        }
+        return;
+      }
       console.error("Error in /api/gemini/chat-stream:", err);
       if (!res.headersSent) {
         res.status(500).json({
@@ -506,8 +1722,8 @@ Always write the conversational explanation in ${langName}, and generate the for
     }
   });
 
-  // 1c. Server-side Audio Transcription Endpoint for Chat Voice Recording
-  app.post("/api/gemini/transcribe", async (req, res) => {
+  // 1c. Server-side Audio Transcription Endpoint for Chat Voice Recording (Protected by 402 Gate)
+  app.post("/api/gemini/transcribe", requireFirebaseAuth, requireActiveSubscription, async (req, res) => {
     try {
       const { audioBase64, mimeType = "audio/webm", locale = "pl" } = req.body || {};
       if (!audioBase64 || typeof audioBase64 !== "string") {
@@ -540,42 +1756,52 @@ Always write the conversational explanation in ${langName}, and generate the for
 
       let transcribedText = "";
       try {
-        const response = await ai.models.generateContent({
-          model: "gemini-3.5-transcribe",
-          contents: { parts: [audioPart, promptPart] },
-        });
+        const response = await callGeminiWithBackoff(
+          () =>
+            ai.models.generateContent({
+              model: "gemini-3.5-transcribe",
+              contents: { parts: [audioPart, promptPart] },
+            }),
+          { maxRetries: 1, allowDuringCooldown: false, endpointLabel: "/api/gemini/transcribe" }
+        );
         transcribedText = (response.text || "").trim();
-      } catch {
-        try {
-          const fastFallback = await ai.models.generateContent({
-            model: "gemini-3.1-flash-lite",
-            contents: { parts: [audioPart, promptPart] },
-            config: {
-              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-            },
-          });
-          transcribedText = (fastFallback.text || "").trim();
-        } catch {
-          const secondaryFallback = await ai.models.generateContent({
-            model: "gemini-4-hydrogen",
-            contents: { parts: [audioPart, promptPart] },
-            config: {
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            },
-          });
-          transcribedText = (secondaryFallback.text || "").trim();
+      } catch (primaryErr: any) {
+        // NEVER cascade to fallback models on rate limit — doing so multiplies 429s by 3x!
+        if (isRateLimitError(primaryErr)) {
+          throw primaryErr;
         }
+        const fastFallback = await callGeminiWithBackoff(
+          () =>
+            ai.models.generateContent({
+              model: "gemini-3.1-flash-lite",
+              contents: { parts: [audioPart, promptPart] },
+              config: {
+                thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+              },
+            }),
+          { maxRetries: 1, allowDuringCooldown: false, endpointLabel: "/api/gemini/transcribe-fallback" }
+        );
+        transcribedText = (fastFallback.text || "").trim();
       }
 
       res.json({ text: transcribedText });
     } catch (err: any) {
+      if (isRateLimitError(err)) {
+        const retryAfter =
+          err instanceof GeminiRateLimitError
+            ? err.retryAfterSeconds
+            : extractRetryAfterSeconds(err, 8);
+        console.warn(`[transcribe] Rate limited, retryAfter=${retryAfter}s`);
+        sendRateLimitResponse(res, retryAfter);
+        return;
+      }
       console.error("Error in /api/gemini/transcribe:", err);
       res.status(200).json({ text: "" });
     }
   });
 
-  // 2. Background Letter Sentiment & Tone Analysis Endpoint
-  app.post("/api/gemini/analyze-letter-sentiment", async (req, res) => {
+  // 2. Background Letter Sentiment & Tone Analysis Endpoint (Protected by 402 Gate)
+  app.post("/api/gemini/analyze-letter-sentiment", requireFirebaseAuth, requireActiveSubscription, async (req, res) => {
     try {
       const { fields = {}, letterPreview = "", templateTitle = "", locale = "pl" } = req.body || {};
 
@@ -608,118 +1834,137 @@ Instructions:
 - Do NOT flag standard formal legal template phrases (such as "unlawful deduction", "breach of mutual trust and confidence", "formal grievance", "constructive dismissal"). ONLY flag aggressive, insulting, profane, threatening, or inflammatory user-written statements.
 - For each flagged phrase, provide the exact substring from the user's input in 'originalText', the matching 'fieldKey' (or 'letter_body' if only in the full letter), 'severity' ("inflammatory" for insults/threats/profanity/criminal slurs, or "cautionary" for emotional/shouting/unsubstantiated hostility), 'category' in ${langName}, 'reason' in ${langName} explaining the UK HR/Tribunal risk, and 'suggestedReplacement' in the same language as the user's input that converts the aggressive statement into a calm, legally firm, ACAS-compliant statement.`;
 
-      const response = await ai.models.generateContent({
-        model: "gemini-4-hydrogen",
-        contents: promptText,
-        config: {
-          systemInstruction:
-            "You are Elon, a UK Employment Law & ACAS tone-of-voice compliance analyzer protecting workers from self-incrimination or retaliatory disciplinary action when writing letters to HR.",
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              overallStatus: {
-                type: Type.STRING,
-                description: "One of: 'professional', 'cautionary', or 'inflammatory'",
-              },
-              toneScore: {
-                type: Type.INTEGER,
-                description: "Professionalism and legal safety score from 0 to 100",
-              },
-              summary: {
-                type: Type.STRING,
-                description: `Brief 1-2 sentence assessment in ${langName}`,
-              },
-              flaggedItems: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    fieldKey: {
-                      type: Type.STRING,
-                      description: "The field key where the phrase was found, or 'letter_body'",
-                    },
-                    originalText: {
-                      type: Type.STRING,
-                      description: "The exact aggressive or inflammatory phrase from the user's draft",
-                    },
-                    severity: {
-                      type: Type.STRING,
-                      description: "One of: 'inflammatory' or 'cautionary'",
-                    },
-                    category: {
-                      type: Type.STRING,
-                      description: "Short label for the issue (e.g., Personal Insult, Threat, Defamation Risk)",
-                    },
-                    reason: {
-                      type: Type.STRING,
-                      description: "Why this language is risky in a UK HR / Employment Tribunal context",
-                    },
-                    suggestedReplacement: {
-                      type: Type.STRING,
-                      description: "Calm, firm, ACAS-compliant replacement text",
-                    },
-                  },
-                  required: [
-                    "fieldKey",
-                    "originalText",
-                    "severity",
-                    "category",
-                    "reason",
-                    "suggestedReplacement",
-                  ],
-                },
-              },
-            },
-            required: ["overallStatus", "toneScore", "summary", "flaggedItems"],
-          },
-        },
-      });
-
-      const rawText = response.text?.trim();
-      if (rawText) {
-        const parsed = JSON.parse(rawText);
-        // Merge any heuristic flags that weren't already caught so nothing slips through
-        const existingOriginals = new Set(
-          (parsed.flaggedItems || []).map((i: any) => String(i.originalText).toLowerCase())
-        );
-        const mergedFlags = [...(parsed.flaggedItems || [])];
-        for (const hFlag of heuristicResult.flaggedItems) {
-          if (!existingOriginals.has(hFlag.originalText.toLowerCase())) {
-            mergedFlags.push(hFlag);
-          }
-        }
-        const finalStatus = mergedFlags.some((f: any) => f.severity === "inflammatory")
-          ? "inflammatory"
-          : mergedFlags.length > 0
-          ? "cautionary"
-          : parsed.overallStatus || "professional";
-
-        res.json({
-          overallStatus: finalStatus,
-          toneScore:
-            mergedFlags.length === 0
-              ? Math.max(92, parsed.toneScore ?? 96)
-              : parsed.toneScore ?? heuristicResult.toneScore,
-          summary: parsed.summary || heuristicResult.summary,
-          flaggedItems: mergedFlags,
-          analyzedAt: new Date().toISOString(),
-        });
+      // If upstream is cooling down, return fast heuristic analysis instead of compounding rate limits
+      if (getRemainingCooldownSeconds() > 0) {
+        res.json(heuristicResult);
         return;
       }
 
-      res.json(heuristicResult);
+      const cacheKey = hashPayload(
+        JSON.stringify({ locale, templateTitle, serializedFields, preview: letterPreview.slice(0, 2500) })
+      );
+
+      const sentimentPayload = await sentimentCache.getOrCompute(cacheKey, async () => {
+        const response = await callGeminiWithBackoff(
+          () =>
+            ai.models.generateContent({
+              model: "gemini-4-hydrogen",
+              contents: promptText,
+              config: {
+                systemInstruction:
+                  "You are Elon, a UK Employment Law & ACAS tone-of-voice compliance analyzer protecting workers from self-incrimination or retaliatory disciplinary action when writing letters to HR.",
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                responseMimeType: "application/json",
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    overallStatus: {
+                      type: Type.STRING,
+                      description: "One of: 'professional', 'cautionary', or 'inflammatory'",
+                    },
+                    toneScore: {
+                      type: Type.INTEGER,
+                      description: "Professionalism and legal safety score from 0 to 100",
+                    },
+                    summary: {
+                      type: Type.STRING,
+                      description: `Brief 1-2 sentence assessment in ${langName}`,
+                    },
+                    flaggedItems: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          fieldKey: {
+                            type: Type.STRING,
+                            description: "The field key where the phrase was found, or 'letter_body'",
+                          },
+                          originalText: {
+                            type: Type.STRING,
+                            description: "The exact aggressive or inflammatory phrase from the user's draft",
+                          },
+                          severity: {
+                            type: Type.STRING,
+                            description: "One of: 'inflammatory' or 'cautionary'",
+                          },
+                          category: {
+                            type: Type.STRING,
+                            description: "Short label for the issue (e.g., Personal Insult, Threat, Defamation Risk)",
+                          },
+                          reason: {
+                            type: Type.STRING,
+                            description: "Why this language is risky in a UK HR / Employment Tribunal context",
+                          },
+                          suggestedReplacement: {
+                            type: Type.STRING,
+                            description: "Calm, firm, ACAS-compliant replacement text",
+                          },
+                        },
+                        required: [
+                          "fieldKey",
+                          "originalText",
+                          "severity",
+                          "category",
+                          "reason",
+                          "suggestedReplacement",
+                        ],
+                      },
+                    },
+                  },
+                  required: ["overallStatus", "toneScore", "summary", "flaggedItems"],
+                },
+              },
+            }),
+          { maxRetries: 1, allowDuringCooldown: false, endpointLabel: "/api/gemini/analyze-letter-sentiment" }
+        );
+
+        const rawText = response.text?.trim();
+        if (rawText) {
+          const parsed = JSON.parse(rawText);
+          const existingOriginals = new Set(
+            (parsed.flaggedItems || []).map((i: any) => String(i.originalText).toLowerCase())
+          );
+          const mergedFlags = [...(parsed.flaggedItems || [])];
+          for (const hFlag of heuristicResult.flaggedItems) {
+            if (!existingOriginals.has(hFlag.originalText.toLowerCase())) {
+              mergedFlags.push(hFlag);
+            }
+          }
+          const finalStatus = mergedFlags.some((f: any) => f.severity === "inflammatory")
+            ? "inflammatory"
+            : mergedFlags.length > 0
+            ? "cautionary"
+            : parsed.overallStatus || "professional";
+
+          return {
+            overallStatus: finalStatus,
+            toneScore:
+              mergedFlags.length === 0
+                ? Math.max(92, parsed.toneScore ?? 96)
+                : parsed.toneScore ?? heuristicResult.toneScore,
+            summary: parsed.summary || heuristicResult.summary,
+            flaggedItems: mergedFlags,
+            analyzedAt: new Date().toISOString(),
+          };
+        }
+
+        return heuristicResult;
+      });
+
+      res.json(sentimentPayload);
     } catch (err: any) {
-      console.error("Error in /api/gemini/analyze-letter-sentiment:", err);
-      // Still return heuristic analysis so background check never breaks user workflow
+      if (isRateLimitError(err)) {
+        console.warn("[analyze-letter-sentiment] Rate limited, serving heuristic fallback");
+      } else {
+        console.error("Error in /api/gemini/analyze-letter-sentiment:", err);
+      }
       const { fields = {}, letterPreview = "", locale = "pl" } = req.body || {};
       res.json(runServerFallbackSentimentAnalysis(fields, letterPreview, locale));
     }
   });
 
-  // 3. Conversation Legal Summary Endpoint (Extracts Key Rights & Statutory Deadlines)
-  app.post("/api/gemini/legal-summary", async (req, res) => {
+  // 3. Conversation Legal Summary Endpoint (Protected by 402 Gate)
+  app.post("/api/gemini/legal-summary", requireFirebaseAuth, requireActiveSubscription, async (req, res) => {
     try {
       const { messages = [], locale = "pl", userContext } = req.body || {};
       const ai = getAiClient();
@@ -750,85 +1995,101 @@ Instructions:
 - Provide 2 to 4 statutory deadlines or time limits (always include the strict "3 months minus 1 day" ACAS Early Conciliation / Employment Tribunal deadline for relevant claims, plus specific deadlines like "7 days" for wage demands or SSP1 forms, "5 working days" for grievance hearing, or "30 days" for SAR).
 - For 'recommendedTemplateIds', select 1 to 3 IDs strictly from this list: ["formal_grievance", "unpaid_wages", "statutory_sick_pay", "sar_data_request", "flexible_working", "constructive_dismissal"].`;
 
-      const response = await ai.models.generateContent({
-        model: "gemini-4-hydrogen",
-        contents: promptText,
-        config: {
-          systemInstruction:
-            "You are Elon, a UK Employment Law structured legal extractor. You identify exact UK statutory rights, statutory time limits, and remedies from worker consultations.",
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              topicSummary: {
-                type: Type.STRING,
-                description: `Concise 1-2 sentence summary of the legal issue and protection status in ${langName}`,
-              },
-              rights: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    id: { type: Type.STRING },
-                    title: { type: Type.STRING, description: `Short right title in ${langName}` },
-                    statute: { type: Type.STRING, description: "Exact UK Act and Section citation" },
-                    explanation: {
-                      type: Type.STRING,
-                      description: `Clear 1-2 sentence practical explanation in ${langName}`,
-                    },
-                    category: {
-                      type: Type.STRING,
-                      description:
-                        "One of: 'wages', 'dismissal', 'sick_pay', 'working_time', 'grievance', 'data_protection'",
-                    },
-                  },
-                  required: ["id", "title", "statute", "explanation", "category"],
-                },
-              },
-              deadlines: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    id: { type: Type.STRING },
-                    label: { type: Type.STRING, description: `Action or claim name in ${langName}` },
-                    timeframe: {
-                      type: Type.STRING,
-                      description: `Short numeric timeframe in ${langName}, e.g., '3 mies. - 1 dzień' or '3 mo - 1 day' or '7 dni'`,
-                    },
-                    urgency: {
-                      type: Type.STRING,
-                      description: "One of: 'critical', 'important', 'standard'",
-                    },
-                    authority: {
-                      type: Type.STRING,
-                      description: "Target body, e.g., 'ACAS / Employment Tribunal', 'HMRC / Payroll', 'HR / Employer'",
-                    },
-                    explanation: {
-                      type: Type.STRING,
-                      description: `When the clock starts and what happens if missed, in ${langName}`,
-                    },
-                  },
-                  required: ["id", "label", "timeframe", "urgency", "authority", "explanation"],
-                },
-              },
-              recommendedTemplateIds: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description:
-                  "1 to 3 matching template IDs from: formal_grievance, unpaid_wages, statutory_sick_pay, sar_data_request, flexible_working, constructive_dismissal",
-              },
-            },
-            required: ["topicSummary", "rights", "deadlines", "recommendedTemplateIds"],
-          },
-        },
-      });
+      const cacheKey = hashPayload(
+        JSON.stringify({
+          locale,
+          chat: serializedChat.slice(0, 4500),
+          job: userContext?.jobTitle || "",
+          employer: userContext?.employer || "",
+        })
+      );
 
-      const rawText = response.text?.trim();
-      if (rawText) {
+      const summaryPayload = await legalSummaryCache.getOrCompute(cacheKey, async () => {
+        const response = await callGeminiWithBackoff(
+          () =>
+            ai.models.generateContent({
+              model: "gemini-4-hydrogen",
+              contents: promptText,
+              config: {
+                systemInstruction:
+                  "You are Elon, a UK Employment Law structured legal extractor. You identify exact UK statutory rights, statutory time limits, and remedies from worker consultations.",
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                responseMimeType: "application/json",
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    topicSummary: {
+                      type: Type.STRING,
+                      description: `Concise 1-2 sentence summary of the legal issue and protection status in ${langName}`,
+                    },
+                    rights: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          id: { type: Type.STRING },
+                          title: { type: Type.STRING, description: `Short right title in ${langName}` },
+                          statute: { type: Type.STRING, description: "Exact UK Act and Section citation" },
+                          explanation: {
+                            type: Type.STRING,
+                            description: `Clear 1-2 sentence practical explanation in ${langName}`,
+                          },
+                          category: {
+                            type: Type.STRING,
+                            description:
+                              "One of: 'wages', 'dismissal', 'sick_pay', 'working_time', 'grievance', 'data_protection'",
+                          },
+                        },
+                        required: ["id", "title", "statute", "explanation", "category"],
+                      },
+                    },
+                    deadlines: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          id: { type: Type.STRING },
+                          label: { type: Type.STRING, description: `Action or claim name in ${langName}` },
+                          timeframe: {
+                            type: Type.STRING,
+                            description: `Short numeric timeframe in ${langName}, e.g., '3 mies. - 1 dzień' or '3 mo - 1 day' or '7 dni'`,
+                          },
+                          urgency: {
+                            type: Type.STRING,
+                            description: "One of: 'critical', 'important', 'standard'",
+                          },
+                          authority: {
+                            type: Type.STRING,
+                            description: "Target body, e.g., 'ACAS / Employment Tribunal', 'HMRC / Payroll', 'HR / Employer'",
+                          },
+                          explanation: {
+                            type: Type.STRING,
+                            description: `When the clock starts and what happens if missed, in ${langName}`,
+                          },
+                        },
+                        required: ["id", "label", "timeframe", "urgency", "authority", "explanation"],
+                      },
+                    },
+                    recommendedTemplateIds: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                      description:
+                        "1 to 3 matching template IDs from: formal_grievance, unpaid_wages, statutory_sick_pay, sar_data_request, flexible_working, constructive_dismissal",
+                    },
+                  },
+                  required: ["topicSummary", "rights", "deadlines", "recommendedTemplateIds"],
+                },
+              },
+            }),
+          { maxRetries: 1, allowDuringCooldown: false, endpointLabel: "/api/gemini/legal-summary" }
+        );
+
+        const rawText = response.text?.trim();
+        if (!rawText) {
+          throw new Error("Empty AI legal summary");
+        }
         const parsed = JSON.parse(rawText);
-        res.json({
+        return {
           topicSummary: parsed.topicSummary || "",
           isBaseline: false,
           rights: Array.isArray(parsed.rights) ? parsed.rights : [],
@@ -838,19 +2099,31 @@ Instructions:
             : ["formal_grievance"],
           updatedAt: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
           source: "ai",
-        });
+        };
+      });
+
+      res.json(summaryPayload);
+    } catch (err: any) {
+      if (isRateLimitError(err)) {
+        const retryAfter =
+          err instanceof GeminiRateLimitError
+            ? err.retryAfterSeconds
+            : extractRetryAfterSeconds(err, 8);
+        console.warn(`[legal-summary] Rate limited, retryAfter=${retryAfter}s`);
+        sendRateLimitResponse(res, retryAfter);
         return;
       }
-
-      res.status(503).json({ error: "Empty AI legal summary" });
-    } catch (err: any) {
+      if (err?.message === "Empty AI legal summary") {
+        res.status(503).json({ error: "Empty AI legal summary" });
+        return;
+      }
       console.error("Error in /api/gemini/legal-summary:", err);
       res.status(500).json({ error: err?.message || "Failed to generate legal summary" });
     }
   });
 
-  // 4. Multimodal & Content-Based Document File-Type Detection & Auto-Tagging Endpoint
-  app.post("/api/gemini/detect-document-type", async (req, res) => {
+  // 4. Multimodal & Content-Based Document File-Type Detection & Auto-Tagging Endpoint (Protected by 402 Gate)
+  app.post("/api/gemini/detect-document-type", requireFirebaseAuth, requireActiveSubscription, async (req, res) => {
     try {
       const {
         fileName = "document",
@@ -945,88 +2218,122 @@ Instructions:
 - Return 'extractedTextSnippet' (up to 240 chars of the most informative lines read from the document, or brief visual description).`,
       });
 
-      const response = await ai.models.generateContent({
-        model: "gemini-4-hydrogen",
-        contents: [{ role: "user", parts: promptParts }],
-        config: {
-          systemInstruction:
-            "You are an expert UK Employment Law & Payroll Document Classifier. Classify documents strictly based on their actual content and file format.",
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              categoryTag: {
-                type: Type.STRING,
-                description:
-                  "Exact tag from: PDF Paystub, Image Paystub, Employment Contract, Letter to HR, Disciplinary / Grievance, Sick Note / Fit Note, P45 / P60 Tax Form, Rota / Timesheet, Workplace Document",
+      const docCacheKey = hashPayload(
+        JSON.stringify({
+          locale,
+          cleanMime,
+          fileName,
+          fileFormat,
+          textHash: textExcerpt ? hashPayload(textExcerpt) : "",
+          binHash:
+            supportsInlineBinary && typeof base64Data === "string"
+              ? hashPayload(base64Data.slice(0, 4096) + ":" + base64Data.length)
+              : "",
+        })
+      );
+
+      const docResult = await docTypeCache.getOrCompute(docCacheKey, async () => {
+        const response = await callGeminiWithBackoff(
+          () =>
+            ai.models.generateContent({
+              model: "gemini-4-hydrogen",
+              contents: [{ role: "user", parts: promptParts }],
+              config: {
+                systemInstruction:
+                  "You are an expert UK Employment Law & Payroll Document Classifier. Classify documents strictly based on their actual content and file format.",
+                responseMimeType: "application/json",
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    categoryTag: {
+                      type: Type.STRING,
+                      description:
+                        "Exact tag from: PDF Paystub, Image Paystub, Employment Contract, Letter to HR, Disciplinary / Grievance, Sick Note / Fit Note, P45 / P60 Tax Form, Rota / Timesheet, Workplace Document",
+                    },
+                    mappedType: {
+                      type: Type.STRING,
+                      description: "One of: payslip, contract, hr_letter, other",
+                    },
+                    confidence: {
+                      type: Type.INTEGER,
+                      description: "Confidence score from 0 to 100",
+                    },
+                    detectedSignals: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                      description: "2 to 5 concrete content indicators observed in the document",
+                    },
+                    contentSummary: {
+                      type: Type.STRING,
+                      description: `1-sentence content summary in ${langName}`,
+                    },
+                    extractedTextSnippet: {
+                      type: Type.STRING,
+                      description: "Short key excerpt read from the document",
+                    },
+                  },
+                  required: [
+                    "categoryTag",
+                    "mappedType",
+                    "confidence",
+                    "detectedSignals",
+                    "contentSummary",
+                  ],
+                },
               },
-              mappedType: {
-                type: Type.STRING,
-                description: "One of: payslip, contract, hr_letter, other",
-              },
-              confidence: {
-                type: Type.INTEGER,
-                description: "Confidence score from 0 to 100",
-              },
-              detectedSignals: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: "2 to 5 concrete content indicators observed in the document",
-              },
-              contentSummary: {
-                type: Type.STRING,
-                description: `1-sentence content summary in ${langName}`,
-              },
-              extractedTextSnippet: {
-                type: Type.STRING,
-                description: "Short key excerpt read from the document",
-              },
-            },
-            required: [
-              "categoryTag",
-              "mappedType",
-              "confidence",
-              "detectedSignals",
-              "contentSummary",
-            ],
-          },
-        },
+            }),
+          { maxRetries: 1, allowDuringCooldown: true, endpointLabel: "/api/gemini/detect-document-type" }
+        );
+
+        const rawJson = (response.text ?? "").trim();
+        if (!rawJson) {
+          throw new Error("Empty response returned from Gemini document classifier.");
+        }
+
+        const parsed = JSON.parse(rawJson);
+        const normalizedTag = allowedTags.includes(parsed.categoryTag)
+          ? parsed.categoryTag
+          : "Workplace Document";
+
+        const validMappedTypes = ["payslip", "contract", "hr_letter", "other"];
+        const normalizedMappedType = validMappedTypes.includes(parsed.mappedType)
+          ? parsed.mappedType
+          : normalizedTag === "PDF Paystub" || normalizedTag === "Image Paystub"
+          ? "payslip"
+          : normalizedTag === "Employment Contract"
+          ? "contract"
+          : normalizedTag === "Letter to HR" || normalizedTag === "Disciplinary / Grievance"
+          ? "hr_letter"
+          : "other";
+
+        return {
+          categoryTag: normalizedTag,
+          mappedType: normalizedMappedType,
+          confidence: Math.max(10, Math.min(100, Number(parsed.confidence) || 85)),
+          detectedSignals: Array.isArray(parsed.detectedSignals)
+            ? parsed.detectedSignals.slice(0, 5).map(String)
+            : [],
+          contentSummary: String(parsed.contentSummary || ""),
+          extractedTextSnippet: String(parsed.extractedTextSnippet || "").slice(0, 280),
+          analysisMethod: supportsInlineBinary ? "ai_multimodal" : "ai_text",
+        };
       });
 
-      const rawJson = (response.text ?? "").trim();
-      if (!rawJson) {
-        res.status(502).json({ error: "Empty response returned from Gemini document classifier." });
+      res.json(docResult);
+    } catch (err: any) {
+      if (isRateLimitError(err)) {
+        const retryAfter =
+          err instanceof GeminiRateLimitError
+            ? err.retryAfterSeconds
+            : extractRetryAfterSeconds(err, 8);
+        console.warn(`[detect-document-type] Rate limited, retryAfter=${retryAfter}s`);
+        sendRateLimitResponse(res, retryAfter);
         return;
       }
-
-      const parsed = JSON.parse(rawJson);
-      const normalizedTag = allowedTags.includes(parsed.categoryTag)
-        ? parsed.categoryTag
-        : "Workplace Document";
-
-      const validMappedTypes = ["payslip", "contract", "hr_letter", "other"];
-      const normalizedMappedType = validMappedTypes.includes(parsed.mappedType)
-        ? parsed.mappedType
-        : normalizedTag === "PDF Paystub" || normalizedTag === "Image Paystub"
-        ? "payslip"
-        : normalizedTag === "Employment Contract"
-        ? "contract"
-        : normalizedTag === "Letter to HR" || normalizedTag === "Disciplinary / Grievance"
-        ? "hr_letter"
-        : "other";
-
-      res.json({
-        categoryTag: normalizedTag,
-        mappedType: normalizedMappedType,
-        confidence: Math.max(10, Math.min(100, Number(parsed.confidence) || 85)),
-        detectedSignals: Array.isArray(parsed.detectedSignals)
-          ? parsed.detectedSignals.slice(0, 5).map(String)
-          : [],
-        contentSummary: String(parsed.contentSummary || ""),
-        extractedTextSnippet: String(parsed.extractedTextSnippet || "").slice(0, 280),
-        analysisMethod: supportsInlineBinary ? "ai_multimodal" : "ai_text",
-      });
-    } catch (err: any) {
+      if (err?.message === "Empty response returned from Gemini document classifier.") {
+        res.status(502).json({ error: err.message });
+        return;
+      }
       console.error("Error in /api/gemini/detect-document-type:", err);
       res.status(500).json({
         error: err?.message || "Failed to classify uploaded document content.",
@@ -1159,28 +2466,86 @@ Instructions:
     }
   });
 
-  if (process.env.NODE_ENV !== "production") {
-    const { createServer: createViteServer } = await import("vite");
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: {
-          server: httpServer,
-        },
-      },
-      appType: "spa",
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distPath = path.resolve(__dirname, "dist");
+  const distPath = path.resolve(__dirname, "dist");
+  const isProduction =
+    process.env.NODE_ENV === "production" || process.env.npm_lifecycle_event === "start";
+
+  const mountProductionStatic = () => {
     app.use(express.static(distPath));
-    app.get("*all", (_req, res) => {
-      res.sendFile(path.join(distPath, "index.html"));
+    app.get(/.*/, (req, res) => {
+      if (req.path.startsWith("/api/")) {
+        res.status(404).json({ error: "API route not found" });
+        return;
+      }
+      const indexFile = path.join(distPath, "index.html");
+      if (fs.existsSync(indexFile)) {
+        res.sendFile(indexFile);
+      } else {
+        res.status(503).send("Application build not found. Run npm run build first.");
+      }
     });
+  };
+
+  if (!isProduction) {
+    try {
+      const { createServer: createViteServer } = await import("vite");
+      const hmrWatchDisabled = process.env.DISABLE_HMR === "true";
+      const rawAppUrl = (process.env.APP_URL || "").trim();
+      let proxyHmrOptions: {
+        protocol?: "ws" | "wss";
+        clientPort?: number;
+      } = {
+        clientPort: PORT,
+      };
+
+      if (rawAppUrl) {
+        try {
+          const parsed = new URL(rawAppUrl);
+          const isHttps = parsed.protocol === "https:";
+          proxyHmrOptions = {
+            protocol: isHttps ? "wss" : "ws",
+            clientPort: parsed.port ? Number(parsed.port) : isHttps ? 443 : 80,
+          };
+        } catch {
+          // Ignore malformed APP_URL and fall back to default local HMR
+        }
+      }
+
+      const vite = await createViteServer({
+        server: {
+          middlewareMode: true,
+          host: "0.0.0.0",
+          port: PORT,
+          allowedHosts: true,
+          watch: hmrWatchDisabled ? null : undefined,
+          hmr: {
+            server: httpServer,
+            path: "@vite/hmr",
+            ...proxyHmrOptions,
+          },
+        },
+        appType: "spa",
+      });
+      app.use(vite.middlewares);
+    } catch (viteErr: any) {
+      console.warn(
+        "[Server] Vite dev middleware unavailable; falling back to static dist/ serving:",
+        viteErr?.message || viteErr
+      );
+      mountProductionStatic();
+    }
+  } else {
+    mountProductionStatic();
   }
 
   httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`Ask Elon server running on http://0.0.0.0:${PORT}`);
+    const stripeStatus = validateStripeTestConfig();
+    if (stripeStatus.ready) {
+      console.log(
+        `[Stripe Config] TEST mode enabled (priceConfigured=${Boolean(stripeStatus.priceId)}, webhookSecretConfigured=${stripeStatus.webhookSecretConfigured}, appUrlConfigured=${Boolean(stripeStatus.appUrl)}).`
+      );
+    }
   });
 }
 

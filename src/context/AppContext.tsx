@@ -37,6 +37,10 @@ import {
   classifySentLetter,
 } from "../data/legalTemplates";
 import * as storage from "../services/storageService";
+import {
+  cacheCriticalWorkspaceSnapshot,
+  readCriticalWorkspaceSnapshot,
+} from "../services/pwaOfflineCache";
 import { askElonAIStream } from "../services/geminiService";
 import { getTranslation } from "../i18n/translations";
 import { analyzeAiResponseSentiment } from "../components/AskElonShieldLogo";
@@ -527,58 +531,85 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const localLetterDraft = storage.loadLetterDraft(currentUid);
       const localBroadcasts = storage.loadBroadcastMessages(currentUid);
 
+      // Also check Workbox Cache Storage (`ask-elon-critical-data`) for resilient Chat & Cases snapshots
+      const swSnapshot = await readCriticalWorkspaceSnapshot(currentUid);
+      if (cancelled) return;
+
+      const resolvedLocalProfile =
+        localProfile.id === currentUid
+          ? localProfile
+          : swSnapshot?.profile && swSnapshot.profile.id === currentUid
+          ? swSnapshot.profile
+          : localProfile;
+      const resolvedLocalCases =
+        localCases.length > 0 ? localCases : swSnapshot?.cases || [];
+      const resolvedLocalMessages =
+        localMessages.length > 0 ? localMessages : swSnapshot?.chatMessages || [];
+      const resolvedLocalSessions =
+        localSessions.length > 0 ? localSessions : swSnapshot?.recentUnsavedChats || [];
+
       let nextProfile: UserProfile = {
         ...baseUser,
-        ...(localProfile.id === currentUid ? localProfile : {}),
+        ...(resolvedLocalProfile.id === currentUid ? resolvedLocalProfile : {}),
         id: currentUid,
         accountId: `AE-${currentUid.slice(0, 8).toUpperCase()}`,
         fullName:
-          localProfile.fullName ||
+          resolvedLocalProfile.fullName ||
           baseUser.fullName,
-        email: baseUser.email || localProfile.email,
+        email: baseUser.email || resolvedLocalProfile.email,
         photoUrl: baseUser.photoUrl,
         role: baseUser.role,
         authProvider: "google",
         onboarded: true,
       };
-      let nextCases = localCases;
+      let nextCases = resolvedLocalCases;
       let nextDocs = localDocs;
       let nextNotes = localNotes;
       let nextLetters = localLetters;
-      let nextMessages = localMessages;
-      let nextSessions = localSessions;
+      let nextMessages = resolvedLocalMessages;
+      let nextSessions = resolvedLocalSessions;
 
-      try {
-        // Query Firestore strictly with where("userId", "==", currentUid)
-        const remote = await loadUserWorkspaceFromFirestore(currentUid);
-        if (cancelled) return;
+      if (typeof navigator === "undefined" || navigator.onLine !== false) {
+        try {
+          // Query Firestore strictly with where("userId", "==", currentUid), bounded by a 5s timeout
+          const remote = await Promise.race([
+            loadUserWorkspaceFromFirestore(currentUid),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error("Firestore workspace load timed out")), 5000)
+            ),
+          ]);
+          if (cancelled) return;
 
-        if (remote.profile) {
-          nextProfile = {
-            ...nextProfile,
-            ...remote.profile,
-            id: currentUid,
-            accountId: `AE-${currentUid.slice(0, 8).toUpperCase()}`,
-            email: baseUser.email || remote.profile.email || nextProfile.email,
-            photoUrl: baseUser.photoUrl,
-            role: baseUser.role,
-            authProvider: "google",
-            onboarded: true,
-          };
+          if (remote.profile) {
+            nextProfile = {
+              ...nextProfile,
+              ...remote.profile,
+              id: currentUid,
+              accountId: `AE-${currentUid.slice(0, 8).toUpperCase()}`,
+              email: baseUser.email || remote.profile.email || nextProfile.email,
+              photoUrl: baseUser.photoUrl,
+              role: baseUser.role,
+              authProvider: "google",
+              onboarded: true,
+            };
+          }
+
+          // Firestore is authoritative when reachable; merge only same-UID local/Workbox records if any
+          nextCases = remote.cases.length > 0 ? remote.cases : resolvedLocalCases;
+          nextDocs = remote.documents.length > 0 ? remote.documents : localDocs;
+          nextNotes = remote.notes.length > 0 ? remote.notes : localNotes;
+          nextLetters = remote.sentLetters.length > 0 ? remote.sentLetters : localLetters;
+          nextMessages = remote.chatMessages.length > 0 ? remote.chatMessages : resolvedLocalMessages;
+          nextSessions =
+            remote.recentUnsavedChats.length > 0
+              ? remote.recentUnsavedChats
+              : resolvedLocalSessions;
+        } catch (err) {
+          console.warn(
+            "Firestore workspace load fell back to UID-scoped local/Workbox cache:",
+            err instanceof Error ? err.message : err
+          );
         }
-
-        // Firestore is authoritative when reachable; merge only same-UID local records if any
-        nextCases = remote.cases.length > 0 ? remote.cases : localCases;
-        nextDocs = remote.documents.length > 0 ? remote.documents : localDocs;
-        nextNotes = remote.notes.length > 0 ? remote.notes : localNotes;
-        nextLetters = remote.sentLetters.length > 0 ? remote.sentLetters : localLetters;
-        nextMessages = remote.chatMessages.length > 0 ? remote.chatMessages : localMessages;
-        nextSessions = remote.recentUnsavedChats.length > 0 ? remote.recentUnsavedChats : localSessions;
-      } catch (err) {
-        console.warn(
-          "Firestore workspace load fell back to UID-scoped local cache:",
-          err instanceof Error ? err.message : err
-        );
       }
 
       if (cancelled) return;
@@ -634,6 +665,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const greeting = buildGreetingMessage(activeLocale, currentUid);
       setChatMessagesState(ownedMessages.length > 0 ? [greeting, ...ownedMessages] : [greeting]);
       setLoadedForUid(currentUid);
+
+      // Warm the Workbox-aligned Cache Storage snapshot for instant offline Chat & Cases access
+      void cacheCriticalWorkspaceSnapshot(currentUid, {
+        profile: nextProfile,
+        cases: ownedCases,
+        chatMessages: ownedMessages,
+        recentUnsavedChats: ownedSessions,
+      });
     };
 
     void hydrateWorkspaceForUid();
@@ -642,6 +681,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
       cancelled = true;
     };
   }, [authReady, currentUid, resetInMemoryWorkspaceState]);
+
+  // Continuously mirror critical Chat & Cases state to Cache Storage (`ask-elon-critical-data`)
+  // so intermittent connectivity never disrupts access to conversations or case dossiers.
+  useEffect(() => {
+    const uid = currentUidRef.current;
+    if (!uid || loadedForUid !== uid || isChatLoading) return;
+
+    const timer = setTimeout(() => {
+      void cacheCriticalWorkspaceSnapshot(uid, {
+        profile: user,
+        cases,
+        chatMessages,
+        recentUnsavedChats,
+      });
+    }, 450);
+
+    return () => clearTimeout(timer);
+  }, [loadedForUid, isChatLoading, user, cases, chatMessages, recentUnsavedChats]);
 
   // Synchronize auth accountDoc metadata (displayName, role, photoUrl, acceptedTermsAt) in memory
   // WITHOUT writing ask_elon_user_profile or ask_elon_admin_users into localStorage on clean registration
@@ -969,7 +1026,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
       );
       setChatMessagesState(workingChat);
 
-      for (const queuedMsg of queuedList) {
+      let hasShownRateLimitNotice = false;
+      const notifyRateLimited = (retryAfterSeconds: number) => {
+        if (hasShownRateLimitNotice) return;
+        hasShownRateLimitNotice = true;
+        showToast(
+          locale === "pl"
+            ? `Limit zapytań AI chwilowo osiągnięty — użyto lokalnego silnika prawa pracy UK (ponów za ${retryAfterSeconds} s).`
+            : locale === "ro"
+            ? `Limita de cereri AI a fost atinsă temporar — s-a folosit motorul local UK (reîncearcă în ${retryAfterSeconds} s).`
+            : `AI rate limit reached — switched to the built-in UK employment law engine (retry in ${retryAfterSeconds}s).`
+        );
+      };
+
+      for (let idx = 0; idx < queuedList.length; idx++) {
+        const queuedMsg = queuedList[idx];
+        if (idx > 0) {
+          await new Promise((resolve) => setTimeout(resolve, 1200));
+        }
         const assistantId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         const assistantTimestamp = new Date().toLocaleTimeString([], {
           hour: "2-digit",
@@ -1011,7 +1085,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
               streamingMsg,
             ];
             setChatMessagesState(currentWithStream);
-          }
+          },
+          notifyRateLimited
         );
 
         const assistantMsg: ChatMessage = {
@@ -1046,7 +1121,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setIsChatLoading(false);
       isFlushingQueueRef.current = false;
     }
-  }, [chatMessages, locale, user.fullName, user.employerName, user.jobTitle, user.hourlyRate]);
+  }, [chatMessages, locale, showToast, user.fullName, user.employerName, user.jobTitle, user.hourlyRate]);
 
   // Remove a single pending sync action from the queue
   const removePendingSyncAction = useCallback(
@@ -1504,6 +1579,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
             status: "sent",
           },
         ]);
+      },
+      (retryAfterSeconds) => {
+        showToast(
+          locale === "pl"
+            ? `Limit zapytań AI chwilowo osiągnięty — użyto lokalnego silnika prawa pracy UK (ponów za ${retryAfterSeconds} s).`
+            : locale === "ro"
+            ? `Limita de cereri AI a fost atinsă temporar — s-a folosit motorul local UK (reîncearcă în ${retryAfterSeconds} s).`
+            : `AI rate limit reached — switched to the built-in UK employment law engine (retry in ${retryAfterSeconds}s).`
+        );
       }
     )
       .then((reply) => {
@@ -2020,6 +2104,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
               status: "sent",
             },
           ]);
+        },
+        (retryAfterSeconds) => {
+          showToast(
+            locale === "pl"
+              ? `Limit zapytań AI chwilowo osiągnięty — użyto lokalnego silnika prawa pracy UK (ponów za ${retryAfterSeconds} s).`
+              : locale === "ro"
+              ? `Limita de cereri AI a fost atinsă temporar — s-a folosit motorul local UK (reîncearcă în ${retryAfterSeconds} s).`
+              : `AI rate limit reached — switched to the built-in UK employment law engine (retry in ${retryAfterSeconds}s).`
+          );
         }
       );
 

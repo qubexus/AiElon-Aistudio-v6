@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from "react";
 import { useApp } from "../context/AppContext";
 import { useAuth } from "../context/AuthContext";
+import { useSubscription } from "../context/SubscriptionContext";
 import {
   LegalTemplate,
   Locale,
@@ -12,6 +13,7 @@ import {
 import { classifySentLetter, renderTemplateLetter } from "../data/legalTemplates";
 import { AskElonShieldLogo } from "./AskElonShieldLogo";
 import { LegalLetterFooter } from "./LegalLetterFooter";
+import { PWAInstallButton } from "./PWAInstallButton";
 import { downloadLetterAsPDF } from "../utils/pdfGenerator";
 import {
   computeCaseDocumentProgress,
@@ -151,6 +153,7 @@ export const MenuDrawer: React.FC = () => {
     enqueueSampleOfflineAction,
   } = useApp();
   const { signOutGoogle } = useAuth();
+  const { subscriptionActive } = useSubscription();
 
   const [drawerTab, setDrawerTab] = useState<DrawerTabType>("menu");
   const [selectedElonTopic, setSelectedElonTopic] = useState<ElonTopicId>("ALL");
@@ -898,22 +901,22 @@ export const MenuDrawer: React.FC = () => {
                   <div className="mt-2">
                     <span
                       className={`inline-flex items-center px-3 py-0.5 rounded-full text-xs font-extrabold border ${
-                        user.isPro
+                        subscriptionActive
                           ? "bg-[#D97724]/20 border-[#D97724]/50 text-[#D97724]"
                           : "bg-[#07182B]/70 border-white/25 text-white"
                       }`}
                     >
-                      {user.isPro
+                      {subscriptionActive
                         ? locale === "pl"
-                          ? "Członkostwo (£9.99/mies.)"
+                          ? "Ask Elon PRO (£9.99/mies.)"
                           : locale === "ro"
-                          ? "Abonament (£9.99/lună)"
-                          : "Membership (£9.99/mo)"
+                          ? "Ask Elon PRO (£9.99/lună)"
+                          : "Ask Elon PRO (£9.99/mo)"
                         : locale === "pl"
-                        ? "Brak członkostwa"
+                        ? "Brak subskrypcji"
                         : locale === "ro"
                         ? "Fără abonament"
-                        : "No membership"}
+                        : "No subscription"}
                     </span>
                   </div>
                 </div>
@@ -1820,8 +1823,9 @@ export const MenuDrawer: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
+                  setProfileSubTab("settings");
+                  setActiveTab("profile");
                   closeDrawer();
-                  setIsPaywallModalOpen(true);
                 }}
                 className="w-full flex items-center justify-between px-3.5 py-3 rounded-2xl text-left hover:bg-white/5 transition-all cursor-pointer"
               >
@@ -1830,23 +1834,23 @@ export const MenuDrawer: React.FC = () => {
                   <div className="min-w-0">
                     <p className="text-sm font-bold text-white truncate">
                       {locale === "pl"
-                        ? "Subskrypcja ask Elon i limity"
+                        ? "Subskrypcja Ask Elon PRO"
                         : locale === "ro"
-                        ? "Abonament ask Elon și limite"
-                        : "ask Elon Subscription & Limits"}
+                        ? "Abonament Ask Elon PRO"
+                        : "Ask Elon PRO Subscription"}
                     </p>
                     <p className="text-xs text-[#8EA4BA] truncate mt-0.5">
-                      {user.isPro
+                      {subscriptionActive
                         ? locale === "pl"
-                          ? "Plan PRO aktywny · Sprawdź limity"
+                          ? "Aktywna · Zarządzaj w portalu Stripe"
                           : locale === "ro"
-                          ? "Plan PRO activ · Vezi limitele"
-                          : "PRO Plan active · View limits"
+                          ? "Activ · Gestionează în portalul Stripe"
+                          : "Active · Manage in Stripe Billing Portal"
                         : locale === "pl"
-                        ? "Przejdź na PRO · £9.99/mies."
+                        ? "Aktywuj PRO · £9.99/mies."
                         : locale === "ro"
-                        ? "Treci la PRO · £9.99/lună"
-                        : "Upgrade to PRO · £9.99/mo"}
+                        ? "Activează PRO · £9.99/lună"
+                        : "Activate PRO · £9.99/mo"}
                     </p>
                   </div>
                 </div>
@@ -1943,6 +1947,8 @@ export const MenuDrawer: React.FC = () => {
                 </div>
                 <ChevronRight className="w-4 h-4 text-[#8EA4BA] shrink-0" />
               </button>
+
+              <PWAInstallButton locale={locale} onInstalled={closeDrawer} />
 
               {user.role === "admin" && (
                 <button

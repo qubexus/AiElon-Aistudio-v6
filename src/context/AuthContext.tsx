@@ -12,6 +12,7 @@ import {
   syncUserAccountOnAuth,
   updateFirestoreUserAccount,
   isBootstrappedAdminEmail,
+  isTransientFirestoreNetworkError,
 } from "../firebase";
 import { Locale } from "../types";
 import { getCurrentStoredUid, resetLocalSession } from "../services/storageService";
@@ -104,6 +105,30 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const manualAuthInProgressRef = useRef(false);
+  const needsRemoteAccountSyncRef = useRef(false);
+
+  const buildFallbackAccount = useCallback(
+    (
+      fbUser: FirebaseUser,
+      locale: Locale,
+      displayName?: string,
+      acceptedTermsAt?: string
+    ): FirestoreUserAccount => ({
+      uid: fbUser.uid,
+      email: fbUser.email || "user@askelon.app",
+      displayName:
+        displayName?.trim() ||
+        fbUser.displayName ||
+        fbUser.email?.split("@")[0] ||
+        "Ask Elon Member",
+      photoUrl: fbUser.photoURL || undefined,
+      locale,
+      role: fbUser.emailVerified && isBootstrappedAdminEmail(fbUser.email) ? "admin" : "user",
+      provider: "google",
+      acceptedTermsAt,
+    }),
+    []
+  );
 
   useEffect(() => {
     let active = true;
@@ -112,6 +137,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
       if (!nextUser) {
         resetLocalSession(null);
+        needsRemoteAccountSyncRef.current = false;
         setFirebaseUser(null);
         setAccountDoc(null);
         setAuthReady(true);
@@ -131,16 +157,30 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         return;
       }
 
+      // Unblock UI immediately using cached/basic Firebase user info while syncing Firestore in background
+      if (active) {
+        setAccountDoc((prev) =>
+          prev?.uid === nextUser.uid ? prev : buildFallbackAccount(nextUser, "en")
+        );
+        setAuthReady(true);
+      }
+
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        needsRemoteAccountSyncRef.current = true;
+        return;
+      }
+
       try {
         const { account } = await syncUserAccountOnAuth(nextUser);
+        needsRemoteAccountSyncRef.current = false;
         if (active) {
           setAccountDoc(account);
         }
       } catch (err) {
-        console.error("Failed to sync user account on auth state change:", err);
-      } finally {
-        if (active) {
-          setAuthReady(true);
+        if (isTransientFirestoreNetworkError(err)) {
+          needsRemoteAccountSyncRef.current = true;
+        } else {
+          console.error("Failed to sync user account on auth state change:", err);
         }
       }
     });
@@ -149,41 +189,40 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       active = false;
       unsubscribe();
     };
+  }, [buildFallbackAccount]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let active = true;
+
+    const handleOnline = async () => {
+      const currentUser = auth.currentUser;
+      if (!currentUser || !needsRemoteAccountSyncRef.current || manualAuthInProgressRef.current) {
+        return;
+      }
+      try {
+        const { account } = await syncUserAccountOnAuth(currentUser);
+        if (active) {
+          needsRemoteAccountSyncRef.current = false;
+          setAccountDoc(account);
+        }
+      } catch (err) {
+        if (!isTransientFirestoreNetworkError(err)) {
+          console.error("Failed to sync user account after reconnect:", err);
+        }
+      }
+    };
+
+    window.addEventListener("online", handleOnline);
+    return () => {
+      active = false;
+      window.removeEventListener("online", handleOnline);
+    };
   }, []);
 
   const clearAuthError = useCallback(() => {
     setAuthError(null);
   }, []);
-
-  const isTransientFirestoreNetworkError = (err: unknown): boolean => {
-    const msg = err instanceof Error ? err.message.toLowerCase() : String(err || "").toLowerCase();
-    return (
-      msg.includes("the client is offline") ||
-      msg.includes("could not reach cloud firestore backend") ||
-      msg.includes("unavailable") ||
-      msg.includes("failed to get document because the client is offline")
-    );
-  };
-
-  const buildFallbackAccount = (
-    fbUser: FirebaseUser,
-    locale: Locale,
-    displayName?: string,
-    acceptedTermsAt?: string
-  ): FirestoreUserAccount => ({
-    uid: fbUser.uid,
-    email: fbUser.email || "user@askelon.app",
-    displayName:
-      displayName?.trim() ||
-      fbUser.displayName ||
-      fbUser.email?.split("@")[0] ||
-      "Ask Elon Member",
-    photoUrl: fbUser.photoURL || undefined,
-    locale,
-    role: fbUser.emailVerified && isBootstrappedAdminEmail(fbUser.email) ? "admin" : "user",
-    provider: "google",
-    acceptedTermsAt,
-  });
 
   const signInWithGoogle = useCallback(async (locale: Locale = "en"): Promise<GoogleAuthResult> => {
     setAuthError(null);
@@ -202,6 +241,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         return { success: true, isNewAccount, account };
       } catch (syncError) {
         if (isTransientFirestoreNetworkError(syncError)) {
+          needsRemoteAccountSyncRef.current = true;
           const fallback = buildFallbackAccount(credential.user, locale);
           setAccountDoc(fallback);
           return { success: true, isNewAccount: false, account: fallback };
@@ -215,7 +255,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       manualAuthInProgressRef.current = false;
       setAuthLoading(false);
     }
-  }, []);
+  }, [buildFallbackAccount]);
 
   const registerWithGoogle = useCallback(
     async ({ displayName, locale, acceptedTerms }: GoogleRegisterOptions): Promise<GoogleAuthResult> => {
@@ -249,6 +289,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           return { success: true, isNewAccount, account };
         } catch (syncError) {
           if (isTransientFirestoreNetworkError(syncError)) {
+            needsRemoteAccountSyncRef.current = true;
             const fallback = buildFallbackAccount(
               credential.user,
               locale,
@@ -268,7 +309,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         setAuthLoading(false);
       }
     },
-    []
+    [buildFallbackAccount]
   );
 
   const signOutGoogle = useCallback(async () => {

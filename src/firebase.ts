@@ -3,6 +3,7 @@ import { getAuth, GoogleAuthProvider, User as FirebaseUser } from "firebase/auth
 import {
   getFirestore,
   initializeFirestore,
+  memoryLocalCache,
   collection,
   doc,
   getDoc,
@@ -14,7 +15,6 @@ import {
   updateDoc,
   deleteDoc,
   writeBatch,
-  runTransaction,
   serverTimestamp,
   Timestamp,
   Firestore,
@@ -38,8 +38,9 @@ function createFirestoreClient(): Firestore {
     return initializeFirestore(
       app,
       {
-        experimentalForceLongPolling: true,
+        experimentalAutoDetectLongPolling: true,
         ignoreUndefinedProperties: true,
+        localCache: memoryLocalCache(),
       },
       firebaseConfig.firestoreDatabaseId
     );
@@ -82,11 +83,49 @@ export interface FirestoreErrorInfo {
   };
 }
 
+export function isTransientFirestoreNetworkError(error: unknown): boolean {
+  const code =
+    typeof error === "object" && error !== null && "code" in error
+      ? String((error as { code?: unknown }).code || "").toLowerCase()
+      : "";
+  const msg =
+    error instanceof Error
+      ? error.message.toLowerCase()
+      : String(error || "").toLowerCase();
+
+  if (
+    code === "permission-denied" ||
+    msg.includes("missing or insufficient permissions") ||
+    msg.includes("permission-denied")
+  ) {
+    return false;
+  }
+
+  return (
+    code === "unavailable" ||
+    code === "deadline-exceeded" ||
+    code === "cancelled" ||
+    code === "auth/network-request-failed" ||
+    msg.includes("the client is offline") ||
+    msg.includes("could not reach cloud firestore backend") ||
+    msg.includes("connection failed") ||
+    msg.includes("auth/network-request-failed") ||
+    msg.includes("network-request-failed") ||
+    msg.includes("operation could not be completed") ||
+    msg.includes("failed to fetch") ||
+    msg.includes("client is currently offline")
+  );
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null
 ): never {
+  if (isTransientFirestoreNetworkError(error)) {
+    throw error instanceof Error ? error : new Error(String(error));
+  }
+
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
@@ -110,10 +149,22 @@ export function handleFirestoreError(
 
 // Mandatory startup connectivity check against Firestore
 async function testConnection() {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return;
+  }
   try {
     await getDocFromServer(doc(db, "test", "connection"));
   } catch (error) {
     if (error instanceof Error && error.message.includes("the client is offline")) {
+      // Only flag Firebase configuration if the app server itself is reachable (not a device offline drop)
+      if (typeof window !== "undefined" && typeof fetch === "function") {
+        try {
+          const probe = await fetch("/api/health", { cache: "no-store" });
+          if (!probe.ok) return;
+        } catch {
+          return;
+        }
+      }
       console.error("Please check your Firebase configuration.");
     }
   }
@@ -177,6 +228,19 @@ function assertValidUid(uid: string): string {
   return clean;
 }
 
+/**
+ * Verifies that `uid` is valid and strictly matches the currently signed-in Firebase user
+ * (`auth.currentUser.uid`), preventing stale or cross-account Firestore reads/writes.
+ */
+function assertAuthenticatedOwnerUid(uid: string): string {
+  const safeUid = assertValidUid(uid);
+  const activeUid = auth.currentUser?.uid;
+  if (!activeUid || activeUid !== safeUid) {
+    throw new Error("Authenticated user mismatch: blocked cross-user Firestore operation.");
+  }
+  return safeUid;
+}
+
 export async function fetchUserAccountDoc(
   uid: string
 ): Promise<FirestoreUserAccount | null> {
@@ -213,115 +277,120 @@ async function executeAtomicUserAccountSync(
   let fallbackAccount: FirestoreUserAccount | null = null;
 
   try {
-    await runTransaction(db, async (tx) => {
-      attemptedOp = OperationType.GET;
-      const snap = await tx.get(userRef);
-      const existing = snap.exists() ? (snap.data() as FirestoreUserAccount) : null;
+    attemptedOp = OperationType.GET;
+    const snap = await getDoc(userRef);
+    const existing = snap.exists() ? (snap.data() as FirestoreUserAccount) : null;
 
-      const safeEmail = sanitizeString(
-        fbUser.email || existing?.email || "user@askelon.app",
-        USER_ACCOUNT_LIMITS.EMAIL_MAX
-      );
-      const validEmail =
-        safeEmail.length >= USER_ACCOUNT_LIMITS.EMAIL_MIN
-          ? safeEmail
-          : existing?.email || "user@askelon.app";
-      const fallbackName = validEmail.split("@")[0] || "Ask Elon Member";
-      const resolvedName =
-        sanitizeString(
-          options.preferredDisplayName ||
-            fbUser.displayName ||
-            existing?.displayName ||
-            fallbackName,
-          USER_ACCOUNT_LIMITS.DISPLAY_NAME_MAX
-        ) || "Ask Elon Member";
-      const safePhotoUrl = sanitizeString(
-        fbUser.photoURL || existing?.photoUrl || "",
-        USER_ACCOUNT_LIMITS.PHOTO_URL_MAX
-      );
-      const safeLocale = sanitizeLocale(options.locale || existing?.locale || "en");
-      const safeTerms = sanitizeString(
-        options.acceptedTermsAt || existing?.acceptedTermsAt || "",
-        USER_ACCOUNT_LIMITS.ACCEPTED_TERMS_MAX
-      );
+    const safeEmail = sanitizeString(
+      fbUser.email || existing?.email || "user@askelon.app",
+      USER_ACCOUNT_LIMITS.EMAIL_MAX
+    );
+    const validEmail =
+      safeEmail.length >= USER_ACCOUNT_LIMITS.EMAIL_MIN
+        ? safeEmail
+        : existing?.email || "user@askelon.app";
+    const fallbackName = validEmail.split("@")[0] || "Ask Elon Member";
+    const resolvedName =
+      sanitizeString(
+        options.preferredDisplayName ||
+          fbUser.displayName ||
+          existing?.displayName ||
+          fallbackName,
+        USER_ACCOUNT_LIMITS.DISPLAY_NAME_MAX
+      ) || "Ask Elon Member";
+    const safePhotoUrl = sanitizeString(
+      fbUser.photoURL || existing?.photoUrl || "",
+      USER_ACCOUNT_LIMITS.PHOTO_URL_MAX
+    );
+    const safeLocale = sanitizeLocale(options.locale || existing?.locale || "en");
+    const safeTerms = sanitizeString(
+      options.acceptedTermsAt || existing?.acceptedTermsAt || "",
+      USER_ACCOUNT_LIMITS.ACCEPTED_TERMS_MAX
+    );
 
-      const isBootstrappedAdmin = Boolean(
-        fbUser.emailVerified && isBootstrappedAdminEmail(validEmail)
-      );
+    const isBootstrappedAdmin = Boolean(
+      fbUser.emailVerified && isBootstrappedAdminEmail(validEmail)
+    );
 
-      if (!existing) {
-        isNewAccount = true;
-        attemptedOp = OperationType.CREATE;
-        const resolvedRole: "user" | "admin" = isBootstrappedAdmin ? "admin" : "user";
-        const createPayload: Record<string, unknown> = {
-          uid: safeUid,
-          email: validEmail,
-          displayName: resolvedName,
-          locale: safeLocale,
-          role: resolvedRole,
-          provider: "google",
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-          lastLoginAt: serverTimestamp(),
-        };
-        if (safePhotoUrl) {
-          createPayload.photoUrl = safePhotoUrl;
-        }
-        if (safeTerms) {
-          createPayload.acceptedTermsAt = safeTerms;
-        }
-        tx.set(userRef, createPayload);
-        fallbackAccount = {
-          uid: safeUid,
-          email: validEmail,
-          displayName: resolvedName,
-          photoUrl: safePhotoUrl || undefined,
-          locale: safeLocale,
-          role: resolvedRole,
-          provider: "google",
-          acceptedTermsAt: safeTerms || undefined,
-        };
-      } else {
-        isNewAccount = false;
-        attemptedOp = OperationType.UPDATE;
-        const nextName = options.preferredDisplayName
-          ? resolvedName
-          : existing.displayName || resolvedName;
-        const nextLocale = options.locale ? safeLocale : existing.locale;
-        const nextRole: "user" | "admin" = isBootstrappedAdmin ? "admin" : existing.role;
-        const updatePayload: Record<string, unknown> = {
-          email: validEmail,
-          displayName: nextName,
-          locale: nextLocale,
-          updatedAt: serverTimestamp(),
-          lastLoginAt: serverTimestamp(),
-        };
-        if (isBootstrappedAdmin && existing.role !== "admin") {
-          updatePayload.role = "admin";
-        }
-        if (safePhotoUrl) {
-          updatePayload.photoUrl = safePhotoUrl;
-        }
-        if (safeTerms) {
-          updatePayload.acceptedTermsAt = safeTerms;
-        }
-        tx.update(userRef, updatePayload);
-        fallbackAccount = {
-          ...existing,
-          email: validEmail,
-          displayName: nextName,
-          photoUrl: safePhotoUrl || existing.photoUrl,
-          locale: sanitizeLocale(nextLocale),
-          role: nextRole,
-          acceptedTermsAt: safeTerms || existing.acceptedTermsAt,
-        };
+    if (!existing) {
+      isNewAccount = true;
+      attemptedOp = OperationType.CREATE;
+      const resolvedRole: "user" | "admin" = isBootstrappedAdmin ? "admin" : "user";
+      const createPayload: Record<string, unknown> = {
+        uid: safeUid,
+        email: validEmail,
+        displayName: resolvedName,
+        locale: safeLocale,
+        role: resolvedRole,
+        provider: "google",
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        lastLoginAt: serverTimestamp(),
+      };
+      if (safePhotoUrl) {
+        createPayload.photoUrl = safePhotoUrl;
       }
-    });
+      if (safeTerms) {
+        createPayload.acceptedTermsAt = safeTerms;
+      }
+      await setDoc(userRef, createPayload);
+      fallbackAccount = {
+        uid: safeUid,
+        email: validEmail,
+        displayName: resolvedName,
+        photoUrl: safePhotoUrl || undefined,
+        locale: safeLocale,
+        role: resolvedRole,
+        provider: "google",
+        acceptedTermsAt: safeTerms || undefined,
+      };
+    } else {
+      isNewAccount = false;
+      attemptedOp = OperationType.UPDATE;
+      const nextName = options.preferredDisplayName
+        ? resolvedName
+        : existing.displayName || resolvedName;
+      const nextLocale = options.locale ? safeLocale : existing.locale;
+      const nextRole: "user" | "admin" = isBootstrappedAdmin ? "admin" : existing.role;
+      const updatePayload: Record<string, unknown> = {
+        email: validEmail,
+        displayName: nextName,
+        locale: nextLocale,
+        updatedAt: serverTimestamp(),
+        lastLoginAt: serverTimestamp(),
+      };
+      if (isBootstrappedAdmin && existing.role !== "admin") {
+        updatePayload.role = "admin";
+      }
+      if (safePhotoUrl) {
+        updatePayload.photoUrl = safePhotoUrl;
+      }
+      if (safeTerms) {
+        updatePayload.acceptedTermsAt = safeTerms;
+      }
+      await updateDoc(userRef, updatePayload);
+      fallbackAccount = {
+        ...existing,
+        email: validEmail,
+        displayName: nextName,
+        photoUrl: safePhotoUrl || existing.photoUrl,
+        locale: sanitizeLocale(nextLocale),
+        role: nextRole,
+        acceptedTermsAt: safeTerms || existing.acceptedTermsAt,
+      };
+    }
   } catch (error) {
     handleFirestoreError(error, attemptedOp, path);
   }
 
-  const freshDoc = await fetchUserAccountDoc(safeUid);
+  let freshDoc: FirestoreUserAccount | null = null;
+  try {
+    freshDoc = await fetchUserAccountDoc(safeUid);
+  } catch (error) {
+    if (!isTransientFirestoreNetworkError(error)) {
+      throw error;
+    }
+  }
   return {
     account:
       freshDoc ||
@@ -481,7 +550,10 @@ async function queryUserCollectionByUserId<T extends { id?: string; userId?: str
 export async function loadUserWorkspaceFromFirestore(
   uid: string
 ): Promise<UserWorkspaceSnapshot> {
-  const safeUid = assertValidUid(uid);
+  const safeUid = assertAuthenticatedOwnerUid(uid);
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    throw new Error("Client is currently offline.");
+  }
 
   const [
     profile,
@@ -536,7 +608,7 @@ export async function upsertUserWorkspaceProfile(
   uid: string,
   profile: UserProfile
 ): Promise<void> {
-  const safeUid = assertValidUid(uid);
+  const safeUid = assertAuthenticatedOwnerUid(uid);
   const path = `userProfiles/${safeUid}`;
   const payload: Record<string, unknown> = {
     userId: safeUid,
@@ -577,7 +649,7 @@ export async function upsertUserWorkspaceProfile(
 }
 
 export async function upsertUserCase(uid: string, item: WorkplaceCase): Promise<void> {
-  const safeUid = assertValidUid(uid);
+  const safeUid = assertAuthenticatedOwnerUid(uid);
   const docId = makeSafeDocId(safeUid, item.id);
   const path = `cases/${docId}`;
   const payload: Record<string, unknown> = {
@@ -606,7 +678,7 @@ export async function upsertUserCase(uid: string, item: WorkplaceCase): Promise<
 }
 
 export async function upsertUserDocument(uid: string, item: UserDocument): Promise<void> {
-  const safeUid = assertValidUid(uid);
+  const safeUid = assertAuthenticatedOwnerUid(uid);
   const docId = makeSafeDocId(safeUid, item.id);
   const path = `documents/${docId}`;
   const payload: Record<string, unknown> = {
@@ -649,7 +721,7 @@ export async function upsertUserDocument(uid: string, item: UserDocument): Promi
 }
 
 export async function deleteUserDocumentFromFirestore(uid: string, itemId: string): Promise<void> {
-  const safeUid = assertValidUid(uid);
+  const safeUid = assertAuthenticatedOwnerUid(uid);
   const docId = makeSafeDocId(safeUid, itemId);
   const path = `documents/${docId}`;
   try {
@@ -660,7 +732,7 @@ export async function deleteUserDocumentFromFirestore(uid: string, itemId: strin
 }
 
 export async function upsertUserNote(uid: string, item: WorkplaceNote): Promise<void> {
-  const safeUid = assertValidUid(uid);
+  const safeUid = assertAuthenticatedOwnerUid(uid);
   const docId = makeSafeDocId(safeUid, item.id);
   const path = `notes/${docId}`;
   const payload: Record<string, unknown> = {
@@ -679,7 +751,7 @@ export async function upsertUserNote(uid: string, item: WorkplaceNote): Promise<
 }
 
 export async function deleteUserNoteFromFirestore(uid: string, itemId: string): Promise<void> {
-  const safeUid = assertValidUid(uid);
+  const safeUid = assertAuthenticatedOwnerUid(uid);
   const docId = makeSafeDocId(safeUid, itemId);
   const path = `notes/${docId}`;
   try {
@@ -690,7 +762,7 @@ export async function deleteUserNoteFromFirestore(uid: string, itemId: string): 
 }
 
 export async function upsertUserSentLetter(uid: string, item: SentLetter): Promise<void> {
-  const safeUid = assertValidUid(uid);
+  const safeUid = assertAuthenticatedOwnerUid(uid);
   const docId = makeSafeDocId(safeUid, item.id);
   const path = `sentLetters/${docId}`;
   const payload: Record<string, unknown> = {
@@ -717,7 +789,7 @@ export async function upsertUserSentLetter(uid: string, item: SentLetter): Promi
 }
 
 export async function deleteUserSentLetterFromFirestore(uid: string, itemId: string): Promise<void> {
-  const safeUid = assertValidUid(uid);
+  const safeUid = assertAuthenticatedOwnerUid(uid);
   const docId = makeSafeDocId(safeUid, itemId);
   const path = `sentLetters/${docId}`;
   try {
@@ -729,7 +801,7 @@ export async function deleteUserSentLetterFromFirestore(uid: string, itemId: str
 
 export async function upsertUserChatMessage(uid: string, msg: ChatMessage): Promise<void> {
   if (!msg || msg.id === "msg_init") return;
-  const safeUid = assertValidUid(uid);
+  const safeUid = assertAuthenticatedOwnerUid(uid);
   const docId = makeSafeDocId(safeUid, msg.id);
   const path = `chatMessages/${docId}`;
   const payload: Record<string, unknown> = {
@@ -761,7 +833,7 @@ export async function upsertUserChatMessage(uid: string, msg: ChatMessage): Prom
 
 export async function deleteUserChatMessageFromFirestore(uid: string, msgId: string): Promise<void> {
   if (!msgId || msgId === "msg_init") return;
-  const safeUid = assertValidUid(uid);
+  const safeUid = assertAuthenticatedOwnerUid(uid);
   const docId = makeSafeDocId(safeUid, msgId);
   const path = `chatMessages/${docId}`;
   try {
@@ -772,7 +844,7 @@ export async function deleteUserChatMessageFromFirestore(uid: string, msgId: str
 }
 
 export async function clearUserChatMessagesInFirestore(uid: string): Promise<void> {
-  const safeUid = assertValidUid(uid);
+  const safeUid = assertAuthenticatedOwnerUid(uid);
   const path = "chatMessages";
   try {
     const snap = await getDocs(
@@ -793,7 +865,7 @@ export async function clearUserChatMessagesInFirestore(uid: string): Promise<voi
 }
 
 export async function upsertUserChatSession(uid: string, session: RecentUnsavedChat): Promise<void> {
-  const safeUid = assertValidUid(uid);
+  const safeUid = assertAuthenticatedOwnerUid(uid);
   const docId = makeSafeDocId(safeUid, session.id);
   const path = `chatSessions/${docId}`;
   const validIconTypes = [
@@ -846,7 +918,7 @@ export async function upsertUserChatSession(uid: string, session: RecentUnsavedC
 }
 
 export async function deleteUserChatSessionFromFirestore(uid: string, sessionId: string): Promise<void> {
-  const safeUid = assertValidUid(uid);
+  const safeUid = assertAuthenticatedOwnerUid(uid);
   const docId = makeSafeDocId(safeUid, sessionId);
   const path = `chatSessions/${docId}`;
   try {

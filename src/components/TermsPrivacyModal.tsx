@@ -421,15 +421,19 @@ function renderWithTurquoiseLinks(text: string): React.ReactNode {
   });
 }
 
-export const TermsPrivacyModal: React.FC = () => {
+export const TermsPrivacyModal: React.FC<{ forceEnglish?: boolean }> = ({
+  forceEnglish = false,
+}) => {
   const { isTermsPrivacyModalOpen, setIsTermsPrivacyModalOpen, locale } = useApp();
-  const [docLocale, setDocLocale] = useState<Locale>(locale === "pl" || locale === "ro" ? locale : "en");
+  const [docLocale, setDocLocale] = useState<Locale>(
+    forceEnglish ? "en" : locale === "pl" || locale === "ro" ? locale : "en"
+  );
 
   useEffect(() => {
     if (isTermsPrivacyModalOpen) {
-      setDocLocale(locale === "pl" || locale === "ro" ? locale : "en");
+      setDocLocale(forceEnglish ? "en" : locale === "pl" || locale === "ro" ? locale : "en");
     }
-  }, [isTermsPrivacyModalOpen, locale]);
+  }, [isTermsPrivacyModalOpen, locale, forceEnglish]);
 
   if (!isTermsPrivacyModalOpen) return null;
 

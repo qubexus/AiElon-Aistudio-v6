@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { Locale } from "../types";
 import { Tooltip } from "./Tooltip";
+import { PWAInstallButton } from "./PWAInstallButton";
 
 const CountryFlagSvg: React.FC<{ code: Locale; className?: string }> = ({
   code,
@@ -385,8 +386,9 @@ export const Header: React.FC = () => {
           })}
         </nav>
 
-        {/* Right: Quick Utilities, Theme Switcher & Compact Flag Language Selector */}
+        {/* Right: Quick Utilities, PWA Install, Theme Switcher & Compact Flag Language Selector */}
         <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+          <PWAInstallButton locale={locale} compact />
           {/* Messages / Notifications Bell */}
           <Tooltip
             side="bottom"

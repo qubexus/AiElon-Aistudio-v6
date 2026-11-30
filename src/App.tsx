@@ -1,10 +1,12 @@
-import React from "react";
+import React, { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { AppProvider, useApp } from "./context/AppContext";
 import { AuthProvider, useAuth } from "./context/AuthContext";
+import { SubscriptionProvider, useSubscription } from "./context/SubscriptionContext";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { useHaptics } from "./hooks/useHaptics";
 import { AuthPage } from "./components/AuthPage";
+import { SubscriptionGateScreen } from "./components/SubscriptionGateScreen";
 import { AskElonShieldLogo } from "./components/AskElonShieldLogo";
 import { Header } from "./components/Header";
 import { NavigationTabs } from "./components/NavigationTabs";
@@ -29,13 +31,15 @@ import { RegisterModal } from "./components/RegisterModal";
 import { Toast } from "./components/Toast";
 
 const AppContent: React.FC = () => {
-  const { activeTab, lastNonChatTab, t, isWorkspaceLoading } = useApp();
+  const { activeTab, lastNonChatTab, t, isWorkspaceLoading, setIsTermsPrivacyModalOpen } = useApp();
   const { firebaseUser, authReady } = useAuth();
+  const { subscriptionLoading, subscriptionActive } = useSubscription();
+  const [forceEnglishTerms, setForceEnglishTerms] = useState(false);
   const backgroundTab = activeTab === "chat" ? lastNonChatTab : activeTab;
 
   useHaptics({ bindGlobal: true });
 
-  if (!authReady || isWorkspaceLoading) {
+  if (!authReady || (Boolean(firebaseUser) && subscriptionLoading)) {
     return (
       <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#141B23] text-[#1E293B] dark:text-[#F1F5F9] flex flex-col items-center justify-center gap-4 p-6">
         <AskElonShieldLogo className="w-12 h-12" />
@@ -54,6 +58,34 @@ const AppContent: React.FC = () => {
         <TermsPrivacyModal />
         <Toast />
       </>
+    );
+  }
+
+  // Block the entire app UI until the user's Stripe subscription is confirmed active
+  if (!subscriptionActive) {
+    return (
+      <>
+        <SubscriptionGateScreen
+          onOpenEnglishTerms={() => {
+            setForceEnglishTerms(true);
+            setIsTermsPrivacyModalOpen(true);
+          }}
+        />
+        <TermsPrivacyModal forceEnglish={forceEnglishTerms} />
+        <Toast />
+      </>
+    );
+  }
+
+  if (isWorkspaceLoading) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#141B23] text-[#1E293B] dark:text-[#F1F5F9] flex flex-col items-center justify-center gap-4 p-6">
+        <AskElonShieldLogo className="w-12 h-12" />
+        <div className="flex items-center gap-2 text-sm font-semibold text-[#64748B] dark:text-[#94A3B8]">
+          <Loader2 className="w-4 h-4 animate-spin text-[#0F766E] dark:text-[#2DD4BF]" />
+          <span>Loading Ask Elon...</span>
+        </div>
+      </div>
     );
   }
 
@@ -111,9 +143,11 @@ export default function App() {
   return (
     <ErrorBoundary>
       <AuthProvider>
-        <AppProvider>
-          <AppContent />
-        </AppProvider>
+        <SubscriptionProvider>
+          <AppProvider>
+            <AppContent />
+          </AppProvider>
+        </SubscriptionProvider>
       </AuthProvider>
     </ErrorBoundary>
   );

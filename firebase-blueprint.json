@@ -221,6 +221,45 @@
         "messageCount": { "type": "number" }
       },
       "required": ["id", "userId", "title", "preview", "dateISO", "dateLabel", "updatedAtTime", "updatedAtMs", "iconType", "messages", "messageCount"]
+    },
+    "SubscriptionRecord": {
+      "title": "SubscriptionRecord",
+      "description": "Server-managed Stripe subscription state for a Firebase Auth user. Read-only for the owning user; all client writes strictly denied.",
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["active", "trialing", "past_due", "canceled", "unpaid", "incomplete", "incomplete_expired", "paused", "none"],
+          "description": "Current Stripe subscription status."
+        },
+        "stripeCustomerId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Stripe Customer ID (cus_...)."
+        },
+        "stripeSubscriptionId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Stripe Subscription ID (sub_...)."
+        },
+        "paidUntil": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 40,
+          "description": "ISO-8601 end timestamp of the paid billing period."
+        },
+        "cancelAtPeriodEnd": {
+          "type": "boolean",
+          "description": "Whether the subscription is scheduled to cancel at period end."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 40,
+          "description": "ISO-8601 timestamp of the latest server-side update."
+        }
+      },
+      "required": ["status", "updatedAt"]
     }
   },
   "firestore": {
@@ -255,6 +294,10 @@
     "/chatSessions/{sessionId}": {
       "schema": { "$ref": "#/entities/ChatSessionRecord" },
       "description": "User-owned recent/archived chat conversations isolated strictly by userId == request.auth.uid."
+    },
+    "/subscriptions/{userId}": {
+      "schema": { "$ref": "#/entities/SubscriptionRecord" },
+      "description": "Server-managed Stripe subscription state per Firebase UID. Readable only by request.auth.uid == userId; client writes are permanently forbidden."
     }
   }
 }

@@ -1,11 +1,19 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useApp } from "../context/AppContext";
 import { useAuth } from "../context/AuthContext";
+import { useSubscription } from "../context/SubscriptionContext";
+import {
+  createBillingPortalSession,
+  navigateToStripeUrl,
+} from "../services/paymentService";
 import {
   User,
   FileCheck,
   StickyNote,
   Crown,
+  CreditCard,
+  ExternalLink,
+  Loader2,
   Search,
   Upload,
   Sparkles,
@@ -74,6 +82,52 @@ export const ProfileTab: React.FC = () => {
     t,
   } = useApp();
   const { signOutGoogle } = useAuth();
+  const {
+    subscriptionActive,
+    subscriptionStatus,
+    paidUntil,
+    cancelAtPeriodEnd,
+    refreshSubscriptionStatus,
+  } = useSubscription();
+  const [isOpeningPortal, setIsOpeningPortal] = useState(false);
+  const [portalFallbackUrl, setPortalFallbackUrl] = useState<string | null>(null);
+
+  const handleOpenBillingPortal = async () => {
+    setIsOpeningPortal(true);
+    setPortalFallbackUrl(null);
+    try {
+      const { url } = await createBillingPortalSession();
+      const redirected = navigateToStripeUrl(url);
+      if (!redirected) {
+        setPortalFallbackUrl(url);
+      }
+    } catch (err: any) {
+      showToast(
+        err?.message ||
+          (locale === "pl"
+            ? "Nie udało się otworzyć portalu subskrypcji Stripe."
+            : locale === "ro"
+            ? "Nu s-a putut deschide portalul Stripe."
+            : "Could not open Stripe Billing Portal.")
+      );
+    } finally {
+      setIsOpeningPortal(false);
+    }
+  };
+
+  const formattedPaidUntil = useMemo(() => {
+    if (!paidUntil) return "—";
+    try {
+      const d = new Date(paidUntil);
+      if (Number.isNaN(d.getTime())) return paidUntil;
+      return d.toLocaleDateString(
+        locale === "pl" ? "pl-PL" : locale === "ro" ? "ro-RO" : "en-GB",
+        { day: "2-digit", month: "long", year: "numeric" }
+      );
+    } catch {
+      return paidUntil;
+    }
+  }, [paidUntil, locale]);
 
   // Form states for user details
   const [fullName, setFullName] = useState(user.fullName);
@@ -1379,9 +1433,112 @@ export const ProfileTab: React.FC = () => {
         </div>
       )}
 
-      {/* SUB-TAB 4: APPEARANCE (THEME SWITCHER) & VOICE PREFERENCES */}
+      {/* SUB-TAB 4: APPEARANCE (THEME SWITCHER), SUBSCRIPTION & VOICE PREFERENCES */}
       {profileSubTab === "settings" && (
         <div className="space-y-5">
+          {/* Stripe Subscription Management Card */}
+          <div className="bg-white dark:bg-[#131B2E] border border-slate-200/80 dark:border-white/10 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-3.5">
+                <div className="w-11 h-11 rounded-xl bg-[#D97724]/15 border border-[#D97724]/35 flex items-center justify-center text-[#D97724] shrink-0">
+                  <CreditCard className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-base font-bold text-slate-900 dark:text-[#F1F5F9]">
+                      {locale === "pl"
+                        ? "Subskrypcja"
+                        : locale === "ro"
+                        ? "Abonament"
+                        : "Subscription"}
+                    </h3>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold border ${
+                        subscriptionActive
+                          ? cancelAtPeriodEnd
+                            ? "bg-amber-500/15 border-amber-500/35 text-amber-600 dark:text-[#FBBF24]"
+                            : "bg-[#1D6852]/15 border-[#38B28B]/35 text-[#1D6852] dark:text-[#38B28B]"
+                          : "bg-red-500/15 border-red-500/35 text-red-600 dark:text-[#F87171]"
+                      }`}
+                    >
+                      {subscriptionActive
+                        ? cancelAtPeriodEnd
+                          ? locale === "pl"
+                            ? "Anulowana (aktywna do końca okresu)"
+                            : locale === "ro"
+                            ? "Anulat (activ până la final)"
+                            : "Cancelling at period end"
+                          : locale === "pl"
+                          ? "Aktywna (Ask Elon PRO)"
+                          : locale === "ro"
+                          ? "Activ (Ask Elon PRO)"
+                          : "Active (Ask Elon PRO)"
+                        : subscriptionStatus}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-[#94A3B8]">
+                    {locale === "pl"
+                      ? `Plan: Ask Elon PRO (9,99 GBP / mies.) · Ważna do: ${formattedPaidUntil}`
+                      : locale === "ro"
+                      ? `Plan: Ask Elon PRO (9,99 GBP / lună) · Valabil până la: ${formattedPaidUntil}`
+                      : `Plan: Ask Elon PRO (9.99 GBP / month) · Valid until: ${formattedPaidUntil}`}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void refreshSubscriptionStatus({ reconcile: true })}
+                  className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-[#1E2732] hover:bg-slate-200 dark:hover:bg-[#2C3847] border border-slate-200 dark:border-[#2C3847] text-slate-700 dark:text-[#E2E8F0] text-xs font-bold transition-colors cursor-pointer"
+                  aria-label="Refresh subscription status"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenBillingPortal}
+                  disabled={isOpeningPortal}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#D97724] hover:bg-[#C2651A] text-white text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
+                >
+                  {isOpeningPortal ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <ExternalLink className="w-4 h-4" />
+                  )}
+                  <span>
+                    {locale === "pl"
+                      ? "Zarządzaj subskrypcją"
+                      : locale === "ro"
+                      ? "Gestionează abonamentul"
+                      : "Manage subscription"}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {portalFallbackUrl && (
+              <div className="rounded-xl bg-[#0F766E]/15 border border-[#2DD4BF]/35 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-slate-700 dark:text-[#CBD5E1]">
+                  {locale === "pl"
+                    ? "Otwórz portal rozliczeniowy Stripe w nowej karcie:"
+                    : locale === "ro"
+                    ? "Deschide portalul Stripe într-o filă nouă:"
+                    : "Open Stripe Billing Portal in a new tab:"}
+                </span>
+                <a
+                  href={portalFallbackUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 font-extrabold text-[#0F766E] dark:text-[#2DD4BF] underline"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Stripe Billing Portal</span>
+                </a>
+              </div>
+            )}
+          </div>
+
           {/* Theme Switcher Card */}
           <div className="bg-white dark:bg-[#131B2E] border border-slate-200/80 dark:border-white/10 rounded-2xl p-5 space-y-4">
             <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-200/80 dark:border-white/10">
