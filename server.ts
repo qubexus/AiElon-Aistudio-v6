@@ -3690,14 +3690,48 @@ self.addEventListener("activate", (event) => {
 });
 `.trim();
 
-    app.get(["/dev-sw.js", "/sw.js"], (_req, res) => {
+    app.get(["/dev-sw.js", "/sw.js"], (req, res) => {
+      const host = String(req.hostname || req.headers.host || "").toLowerCase();
+      const isPreviewHost =
+        host === "localhost" ||
+        host === "127.0.0.1" ||
+        host.startsWith("localhost:") ||
+        host.startsWith("127.0.0.1:") ||
+        host.startsWith("ais-dev-") ||
+        host.startsWith("ais-pre-");
+
+      if (req.path === "/sw.js" && !isPreviewHost) {
+        const swFile = path.join(distPath, "sw.js");
+        if (fs.existsSync(swFile)) {
+          res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+          res.setHeader("Cache-Control", "no-cache");
+          res.setHeader("Service-Worker-Allowed", "/");
+          res.sendFile(swFile);
+          return;
+        }
+      }
+
       res.setHeader("Content-Type", "application/javascript; charset=utf-8");
       res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
       res.setHeader("Service-Worker-Allowed", "/");
       res.status(200).send(SW_CLEANUP_SCRIPT);
     });
 
-    app.get(["/registerSW.js", "/suppress-warnings.js", /^\/workbox-[^/]+\.js$/], (_req, res) => {
+    app.get(["/registerSW.js", "/suppress-warnings.js", /^\/workbox-[^/]+\.js$/], (req, res, next) => {
+      const host = String(req.hostname || req.headers.host || "").toLowerCase();
+      const isPreviewHost =
+        host === "localhost" ||
+        host === "127.0.0.1" ||
+        host.startsWith("localhost:") ||
+        host.startsWith("127.0.0.1:") ||
+        host.startsWith("ais-dev-") ||
+        host.startsWith("ais-pre-");
+
+      if (!isPreviewHost && /^\/workbox-[^/]+\.js$/.test(req.path)) {
+        next();
+        return;
+      }
+
       res.setHeader("Content-Type", "application/javascript; charset=utf-8");
       res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
       res.status(200).send("// Service worker disabled in preview mode\n");
