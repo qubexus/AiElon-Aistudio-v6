@@ -47,10 +47,18 @@ service cloud.firestore {
       return incoming().userId == existing().userId && incoming().id == existing().id;
     }
 
-    function isAdmin() {
+    // Zero-lookup admin check safe for list rules
+    function isAdminToken() {
       return isVerifiedUser() && (
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        request.auth.token.email == 'jocobisun@gmail.com'
+        request.auth.token.email == 'jocobisun@gmail.com' ||
+        request.auth.token.admin == true
+      );
+    }
+
+    function isAdmin() {
+      return isAdminToken() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
 
@@ -79,6 +87,10 @@ service cloud.firestore {
         'locale',
         'role',
         'provider',
+        'disabled',
+        'lastEntryAt',
+        'lastEntryCity',
+        'lastEntryDevice',
         'acceptedTermsAt',
         'createdAt',
         'updatedAt',
@@ -99,6 +111,10 @@ service cloud.firestore {
       data.role in ['user', 'admin'] &&
       data.provider is string &&
       data.provider in ['google', 'password'] &&
+      (!('disabled' in data) || data.disabled is bool) &&
+      (!('lastEntryAt' in data) || (data.lastEntryAt is string && data.lastEntryAt.size() <= 64)) &&
+      (!('lastEntryCity' in data) || (data.lastEntryCity is string && data.lastEntryCity.size() <= 120)) &&
+      (!('lastEntryDevice' in data) || (data.lastEntryDevice is string && data.lastEntryDevice.size() <= 160)) &&
       (!('acceptedTermsAt' in data) || (data.acceptedTermsAt is string && data.acceptedTermsAt.size() <= 40)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp &&
@@ -400,18 +416,28 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'status',
+        'source',
         'stripeCustomerId',
         'stripeSubscriptionId',
         'paidUntil',
         'cancelAtPeriodEnd',
+        'grantedBy',
+        'grantedAt',
+        'grantReason',
+        'promoCode',
         'updatedAt'
       ]) &&
       data.status is string &&
       data.status in ['active', 'trialing', 'past_due', 'canceled', 'unpaid', 'incomplete', 'incomplete_expired', 'paused', 'none'] &&
+      (!('source' in data) || (data.source is string && data.source in ['stripe', 'admin_grant', 'none'])) &&
       (!('stripeCustomerId' in data) || data.stripeCustomerId == null || (data.stripeCustomerId is string && data.stripeCustomerId.size() <= 128)) &&
       (!('stripeSubscriptionId' in data) || data.stripeSubscriptionId == null || (data.stripeSubscriptionId is string && data.stripeSubscriptionId.size() <= 128)) &&
       (!('paidUntil' in data) || data.paidUntil == null || (data.paidUntil is string && data.paidUntil.size() <= 40)) &&
       (!('cancelAtPeriodEnd' in data) || data.cancelAtPeriodEnd is bool) &&
+      (!('grantedBy' in data) || data.grantedBy == null || (data.grantedBy is string && data.grantedBy.size() <= 254)) &&
+      (!('grantedAt' in data) || data.grantedAt == null || (data.grantedAt is string && data.grantedAt.size() <= 40)) &&
+      (!('grantReason' in data) || data.grantReason == null || (data.grantReason is string && data.grantReason.size() <= 500)) &&
+      (!('promoCode' in data) || data.promoCode == null || (data.promoCode is string && data.promoCode.size() <= 64)) &&
       data.updatedAt is string && data.updatedAt.size() <= 40;
     }
 
@@ -511,14 +537,76 @@ service cloud.firestore {
       (!('userReadReply' in data) || data.userReadReply is bool);
     }
 
+    // Validation blueprint: SupportThreadRecord (/support_threads/{threadId})
+    function isValidSupportThread(data, threadId) {
+      return data.keys().hasAll([
+        'id',
+        'uid',
+        'email',
+        'displayName',
+        'subject',
+        'status',
+        'lastMessageAt',
+        'unreadByUser',
+        'unreadByAdmin'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'uid',
+        'email',
+        'displayName',
+        'subject',
+        'status',
+        'lastMessageAt',
+        'lastMessagePreview',
+        'unreadByUser',
+        'unreadByAdmin',
+        'createdAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == threadId &&
+      isValidId(data.uid) &&
+      data.email is string && data.email.size() <= 254 &&
+      data.displayName is string && data.displayName.size() <= 160 &&
+      data.subject is string && data.subject.size() <= 200 &&
+      data.status is string && data.status in ['open', 'closed'] &&
+      data.lastMessageAt is string && data.lastMessageAt.size() <= 40 &&
+      (!('lastMessagePreview' in data) || (data.lastMessagePreview is string && data.lastMessagePreview.size() <= 500)) &&
+      data.unreadByUser is bool &&
+      data.unreadByAdmin is bool &&
+      (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 40));
+    }
+
+    // Validation blueprint: AnnouncementReadRecord (/announcement_reads/{readId})
+    function isValidAnnouncementRead(data, readId) {
+      return data.keys().hasAll([
+        'id',
+        'announcementId',
+        'uid',
+        'readAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'announcementId',
+        'uid',
+        'readAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == readId &&
+      isValidId(data.announcementId) &&
+      isValidId(data.uid) &&
+      data.uid == request.auth.uid &&
+      data.readAt is string && data.readAt.size() <= 40;
+    }
+
     // =========================================================================
-    // Collection Rules — Strictly Enforcing request.auth.uid Ownership
+    // Collection Rules — Strictly Enforcing request.auth.uid Ownership & Admin Guards
     // =========================================================================
 
-    // Private User Account Profiles (PII protected: owner-only get, no list)
+    // Private User Account Profiles (PII protected: owner or admin read, admin list)
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if false;
+      allow list: if isAdminToken() && resource.data.uid is string;
 
       allow create: if isSignedIn() &&
         isValidId(userId) &&
@@ -543,11 +631,15 @@ service cloud.firestore {
             isOwner(userId) &&
             incoming().uid == request.auth.uid &&
             incoming().role == existing().role &&
+            (!('disabled' in incoming()) || incoming().disabled == existing().disabled) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName',
               'email',
               'photoUrl',
               'locale',
+              'lastEntryAt',
+              'lastEntryCity',
+              'lastEntryDevice',
               'acceptedTermsAt',
               'updatedAt',
               'lastLoginAt'
@@ -571,6 +663,10 @@ service cloud.firestore {
               'photoUrl',
               'locale',
               'role',
+              'disabled',
+              'lastEntryAt',
+              'lastEntryCity',
+              'lastEntryDevice',
               'acceptedTermsAt',
               'updatedAt',
               'lastLoginAt'
@@ -579,6 +675,13 @@ service cloud.firestore {
         );
 
       allow delete: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+    }
+
+    // Server-managed Admin Registry — read-only for admin, zero client writes
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && isAdmin();
+      allow list: if isAdminToken() && resource.data.uid is string;
+      allow create, update, delete: if false;
     }
 
     // Per-user workplace profile details (strictly owner-only; allows checking own non-existent profile)
@@ -788,35 +891,39 @@ service cloud.firestore {
       allow delete: if isVerifiedResourceOwner() && isValidId(sessionId);
     }
 
-    // Server-managed Stripe Subscriptions — readable by owning user or admin; admin can reset test fields upon confirmation
+    // Server-managed Stripe or admin_grant Subscriptions — readable by owning user or admin
     match /subscriptions/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isVerifiedUser() &&
-        request.auth.token.email == 'jocobisun@gmail.com' &&
-        resource.data.status is string;
-      allow create: if false;
+      allow list: if isAdminToken() && resource.data.status is string;
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidSubscriptionRecord(incoming()) &&
+        isAdmin() &&
+        incoming().source == 'admin_grant';
       allow update: if isSignedIn() &&
         isValidId(userId) &&
         isValidSubscriptionRecord(incoming()) &&
         isAdmin() &&
-        incoming().status == 'none' &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'status',
+          'source',
           'stripeCustomerId',
           'stripeSubscriptionId',
           'paidUntil',
           'cancelAtPeriodEnd',
+          'grantedBy',
+          'grantedAt',
+          'grantReason',
+          'promoCode',
           'updatedAt'
         ]);
       allow delete: if false;
     }
 
-    // Access & Login Statistics Logs (90-day TTL retention, guest IP last-octet masked)
+    // Access & Login Statistics Logs (90-day TTL retention)
     match /access_logs/{logId} {
       allow get: if isSignedIn() && isValidId(logId) && isAdmin();
-      allow list: if isVerifiedUser() &&
-        request.auth.token.email == 'jocobisun@gmail.com' &&
-        resource.data.id is string;
+      allow list: if isAdminToken() && resource.data.id is string;
 
       allow create: if isSignedIn() &&
         isValidId(logId) &&
@@ -836,7 +943,7 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(messageId) && (resource.data.uid == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (
         resource.data.uid == request.auth.uid ||
-        (isVerifiedUser() && request.auth.token.email == 'jocobisun@gmail.com' && resource.data.uid is string)
+        (isAdminToken() && resource.data.uid is string)
       );
 
       allow create: if isSignedIn() &&
@@ -880,6 +987,111 @@ service cloud.firestore {
         );
 
       allow delete: if false;
+    }
+
+    // Support Conversation Threads (/support_threads/{threadId})
+    match /support_threads/{threadId} {
+      allow get: if isSignedIn() && isValidId(threadId) && (resource.data.uid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (
+        resource.data.uid == request.auth.uid ||
+        (isAdminToken() && resource.data.uid is string)
+      );
+      allow create: if isSignedIn() &&
+        isValidId(threadId) &&
+        isValidSupportThread(incoming(), threadId) &&
+        (incoming().uid == request.auth.uid || isAdmin());
+      allow update: if isSignedIn() &&
+        isValidId(threadId) &&
+        isValidSupportThread(incoming(), threadId) &&
+        incoming().id == existing().id &&
+        incoming().uid == existing().uid &&
+        (existing().uid == request.auth.uid || isAdmin()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status',
+          'lastMessageAt',
+          'lastMessagePreview',
+          'unreadByUser',
+          'unreadByAdmin'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(threadId) && isAdmin();
+    }
+
+    // Multi-language Admin Announcements (/announcements/{announcementId}) — managed via server API
+    match /announcements/{announcementId} {
+      allow get: if isSignedIn() && isValidId(announcementId) && (
+        resource.data.targetType in ['all', 'pro', 'free'] ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.targetType in ['all', 'pro', 'free'] ||
+        (isAdminToken() && resource.data.id is string)
+      );
+      allow create, update, delete: if false;
+    }
+
+    // Announcement Read Markers (/announcement_reads/{readId})
+    match /announcement_reads/{readId} {
+      allow get: if isSignedIn() && isValidId(readId) && (resource.data.uid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (
+        resource.data.uid == request.auth.uid ||
+        (isAdminToken() && resource.data.uid is string)
+      );
+      allow create: if isSignedIn() &&
+        isValidId(readId) &&
+        isValidAnnouncementRead(incoming(), readId);
+      allow update, delete: if false;
+    }
+
+    // Admin Audit Log (/admin_audit_log/{logId}) — server-only writes, admin read
+    match /admin_audit_log/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && isAdmin();
+      allow list: if isAdminToken() && resource.data.id is string;
+      allow create, update, delete: if false;
+    }
+
+    // Activity Events (/activity_events/{eventId}) — server-only writes, admin read
+    match /activity_events/{eventId} {
+      allow get: if isSignedIn() && isValidId(eventId) && isAdmin();
+      allow list: if isAdminToken() && resource.data.id is string;
+      allow create, update, delete: if false;
+    }
+
+    // Daily Activity & Data Pull Counters (/activity_counts/{countId}) — server-only writes, admin read
+    match /activity_counts/{countId} {
+      allow get: if isSignedIn() && isValidId(countId) && isAdmin();
+      allow list: if isAdminToken() && resource.data.id is string;
+      allow create, update, delete: if false;
+    }
+
+    // 5 GB Storage Usage (/usage/{userId}) — server-managed, readable by owner or admin
+    match /usage/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdminToken() && resource.data.uid is string;
+      allow create, update, delete: if false;
+    }
+
+    // App Configuration (/config/{configId}) — server-only writes, readable by signed-in users
+    match /config/{configId} {
+      allow get: if isSignedIn() && isValidId(configId);
+      allow list: if isAdminToken() && resource.data.id is string;
+      allow create, update, delete: if false;
+    }
+
+    // Targeted Popups (/popups/{popupId}) — server-managed
+    match /popups/{popupId} {
+      allow get: if isSignedIn() && isValidId(popupId) && (resource.data.status == 'active' || isAdmin());
+      allow list: if isAdminToken() && resource.data.id is string;
+      allow create, update, delete: if false;
+    }
+
+    // Per-User Popup Views & Permanent Dismissals (/popup_views/{viewId}) — server-managed
+    match /popup_views/{viewId} {
+      allow get: if isSignedIn() && isValidId(viewId) && (resource.data.uid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (
+        resource.data.uid == request.auth.uid ||
+        (isAdminToken() && resource.data.uid is string)
+      );
+      allow create, update, delete: if false;
     }
   }
 }

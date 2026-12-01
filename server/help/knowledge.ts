@@ -68,7 +68,7 @@ export const HELP_KNOWLEDGE: Record<HelpLocale, HelpKnowledgeLocalePack> = {
           // Source: src/components/ProfileTab.tsx
           "Included in PRO: unlimited Elon chats, case management, HR letters & notes, payslip audits, and UK letter templates/exports.",
           // Source: src/components/PaywallModal.tsx, src/components/SubscriptionGateScreen.tsx
-          "Launch offer: first month £4.99 GBP for the first 50 customers using promo code START50.",
+          "Launch offer: 5 GBP off your first month for the first 50 customers using promo code START50.",
           // Source: src/components/PaywallModal.tsx, src/components/SubscriptionGateScreen.tsx
           "Payments are collected monthly in advance in-app via Stripe Payment Element. The subscription renews automatically every month until cancelled.",
           // Source: src/components/PaywallModal.tsx, src/components/ProfileTab.tsx
@@ -198,7 +198,7 @@ export const HELP_KNOWLEDGE: Record<HelpLocale, HelpKnowledgeLocalePack> = {
           // Source: src/components/ProfileTab.tsx
           "W ramach PRO otrzymujesz: nielimitowany czat z Elonem, prowadzenie spraw, pisma do HR, audyt payslipów oraz notatki.",
           // Source: src/components/PaywallModal.tsx, src/components/SubscriptionGateScreen.tsx
-          "Oferta startowa: pierwszy miesiąc za 4,99 GBP dla pierwszych 50 klientów z kodem promocyjnym START50.",
+          "Oferta startowa: 5 GBP zniżki na pierwszy miesiąc dla pierwszych 50 klientów z kodem promocyjnym START50.",
           // Source: src/components/PaywallModal.tsx, src/components/SubscriptionGateScreen.tsx
           "Płatność odbywa się co miesiąc z góry bezpośrednio w aplikacji przez Stripe Payment Element. Subskrypcja odnawia się automatycznie co miesiąc do momentu anulowania.",
           // Source: src/components/PaywallModal.tsx, src/components/ProfileTab.tsx
@@ -328,7 +328,7 @@ export const HELP_KNOWLEDGE: Record<HelpLocale, HelpKnowledgeLocalePack> = {
           // Source: src/components/ProfileTab.tsx
           "Inclus în PRO: conversații nelimitate cu Elon, gestionarea cazurilor, scrisori HR și notițe, audit fluturași de salariu (payslip).",
           // Source: src/components/PaywallModal.tsx, src/components/SubscriptionGateScreen.tsx
-          "Ofertă de lansare: prima lună 4,99 GBP pentru primii 50 de clienți folosind codul promoțional START50.",
+          "Ofertă de lansare: 5 GBP reducere la prima lună pentru primii 50 de clienți folosind codul promoțional START50.",
           // Source: src/components/PaywallModal.tsx, src/components/SubscriptionGateScreen.tsx
           "Plata se efectuează lunar în avans direct în aplicație prin Stripe Payment Element. Abonamentul se reînnoiește automat în fiecare lună până la anulare.",
           // Source: src/components/PaywallModal.tsx, src/components/ProfileTab.tsx

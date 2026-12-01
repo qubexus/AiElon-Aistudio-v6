@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import { useApp } from "../context/AppContext";
 import { useAuth } from "../context/AuthContext";
 import { USER_ACCOUNT_LIMITS } from "../firebase";
-import { X, UserCheck, Mail, User, AlertCircle, Loader2, LogOut } from "lucide-react";
+import { X, UserCheck, Mail, User, AlertCircle, AlertTriangle, Loader2, LogOut } from "lucide-react";
 
 export const RegisterModal: React.FC = () => {
   const {
@@ -14,6 +14,7 @@ export const RegisterModal: React.FC = () => {
     locale,
     showToast,
     logoutAndClearDevice,
+    t,
   } = useApp();
   const {
     firebaseUser,
@@ -248,6 +249,23 @@ export const RegisterModal: React.FC = () => {
                 className="w-full rounded-xl bg-[#F8FAFC] dark:bg-[#141B23] border border-[#E2E8F0] dark:border-[#2C3847] focus:border-[#0D9488] dark:focus:border-[#2DD4BF] pl-9 pr-3 py-2.5 text-xs text-[#1E293B] dark:text-[#F1F5F9] focus:outline-none"
               />
             </div>
+          </div>
+
+          {/* Prominent Test Version Disclaimer Notice */}
+          <div
+            role="note"
+            className="w-full rounded-xl p-3.5 bg-[#FF7A18]/[0.12] border-[1.5px] border-[#FF7A18] flex items-start gap-3 text-sm leading-relaxed text-[#1E293B] dark:text-[#F8FAFC]"
+          >
+            <AlertTriangle
+              className="w-5 h-5 text-[#FF7A18] shrink-0 mt-0.5"
+              aria-hidden="true"
+            />
+            <p className="min-w-0 break-words">
+              <strong className="font-bold">
+                {t("termsTestVersionPrefix")}
+              </strong>{" "}
+              {t("termsTestVersionBody")}
+            </p>
           </div>
 
           {/* Required Terms & Privacy Checkbox */}

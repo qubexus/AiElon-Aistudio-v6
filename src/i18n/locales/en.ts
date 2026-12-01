@@ -227,7 +227,7 @@ export const en: Record<string, string> = {
   adminPanelBtn: "Admin Dashboard",
   supportContactBtn: "Messages & Support",
   languageSelect: "Language",
-  resetData: "Reset demo data",
+  resetData: "Reset local data",
   logout: "Log out",
   drawerStorageQuotaLabel: "Storage space",
   drawerStorageOfWord: "of",
@@ -647,7 +647,7 @@ export const en: Record<string, string> = {
   drawerWorkOfflineSimDesc:
     "Queue outgoing chat prompts, letters & notes until connection returns",
   drawerPendingQueueHeader: "Pending Actions Queue",
-  drawerQueueTestActionBtn: "Queue test action",
+  drawerQueueTestActionBtn: "Add to queue",
   drawerAllSyncedTitle: "All actions are synced",
   drawerAllSyncedDesc:
     "No pending messages, letters, or notes waiting in the queue.",
@@ -778,6 +778,9 @@ export const en: Record<string, string> = {
   adminSupportSendReplyBtn: "Save & send reply",
   adminSupportMarkReadBtn: "Mark as read",
   adminSupportReplySavedToast: "Reply sent to user",
+  termsTestVersionPrefix: "Important:",
+  termsTestVersionBody:
+    "Ask Elon is currently in a test version. You use the app at your own risk. Answers and documents are for information only and do not replace legal advice.",
 };
 
 

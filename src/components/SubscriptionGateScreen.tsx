@@ -487,7 +487,11 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
         if (cancelled) return;
         setConfigError(
           err?.message ||
-            "Stripe payment keys are not yet configured in server environment secrets."
+            (activeLocale === "pl"
+              ? "Płatności są chwilowo niedostępne. Spróbuj ponownie później."
+              : activeLocale === "ro"
+              ? "Plățile sunt temporar indisponibile. Încearcă din nou mai târziu."
+              : "Payments are temporarily unavailable. Please try again later.")
         );
       } finally {
         if (!cancelled) {
@@ -619,7 +623,7 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
       planName: "Ask Elon PRO",
       pricePerMonth: "9.99 GBP / month",
       launchNote:
-        "Launch offer: first month 4.99 GBP for the first 50 customers (code START50)",
+        "Launch offer: 5 GBP off your first month for the first 50 customers (code START50)",
       dueTodayLabel: "Due today",
       promoLabel: "Promo code",
       promoPlaceholder: "e.g. START50",
@@ -670,7 +674,7 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
       planName: "Ask Elon PRO",
       pricePerMonth: "9,99 GBP / miesiąc",
       launchNote:
-        "Oferta startowa: pierwszy miesiąc 4,99 GBP dla pierwszych 50 klientów (kod START50)",
+        "Oferta startowa: 5 GBP zniżki na pierwszy miesiąc dla pierwszych 50 klientów (kod START50)",
       dueTodayLabel: "Do zapłaty dziś",
       promoLabel: "Kod promocyjny",
       promoPlaceholder: "np. START50",
@@ -721,7 +725,7 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
       planName: "Ask Elon PRO",
       pricePerMonth: "9,99 GBP / lună",
       launchNote:
-        "Ofertă de lansare: prima lună 4,99 GBP pentru primii 50 de clienți (cod START50)",
+        "Ofertă de lansare: 5 GBP reducere la prima lună pentru primii 50 de clienți (cod START50)",
       dueTodayLabel: "De plată azi",
       promoLabel: "Cod promoțional",
       promoPlaceholder: "ex. START50",

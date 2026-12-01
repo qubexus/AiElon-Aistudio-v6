@@ -14,6 +14,7 @@ import {
   Eye,
   EyeOff,
   CheckCircle2,
+  AlertTriangle,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useApp } from "../context/AppContext";
@@ -880,6 +881,23 @@ export const AuthPage: React.FC = () => {
                         );
                       })}
                     </div>
+                  </div>
+
+                  {/* Prominent Test Version Disclaimer Notice */}
+                  <div
+                    role="note"
+                    className="w-full rounded-xl p-3.5 bg-[#FF7A18]/[0.12] border-[1.5px] border-[#FF7A18] flex items-start gap-3 text-sm leading-relaxed text-[#1E293B] dark:text-[#F8FAFC]"
+                  >
+                    <AlertTriangle
+                      className="w-5 h-5 text-[#FF7A18] shrink-0 mt-0.5"
+                      aria-hidden="true"
+                    />
+                    <p className="min-w-0 break-words">
+                      <strong className="font-bold">
+                        {t("termsTestVersionPrefix")}
+                      </strong>{" "}
+                      {t("termsTestVersionBody")}
+                    </p>
                   </div>
 
                   {/* Required Terms & Privacy Checkbox */}

@@ -323,7 +323,7 @@ export const initialForumPosts: ForumPost[] = [
     whereToGo: "Dolny pasek nawigacji → Zakładka: Profil (sekcja 'Notatki i karta PRO' oraz 'Dane osobowe')",
     whatToSelect: [
       "W górnej części zakładki 'Profil' przejrzyj kafle pamięci Elona ('Kierownik', 'Zmiana nocna', 'Umowa') lub kliknij kafelek 'Dodaj notatkę', aby dopisać ważny fakt.",
-      "Sprawdź swoją 'Kartę Członkowską ask Elon' z indywidualnym numerem konta oraz statusem planu PRO / DEMO.",
+      "Sprawdź swoją 'Kartę Członkowską ask Elon' z indywidualnym numerem konta oraz statusem planu PRO.",
       "W sekcji 'Dane pracodawcy / agencji' kliknij przycisk 'Znajdź pracodawcę (UK Postcode / Firma)', wpisz kod pocztowy lub nazwę firmy i zaznacz 'Wybierz ten adres'.",
       "Na dole formularza kliknij 'Zapisz zmiany w profilu'."
     ],

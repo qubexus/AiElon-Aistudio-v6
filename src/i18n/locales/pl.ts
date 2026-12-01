@@ -244,7 +244,7 @@ export const pl: Record<string, string> = {
   adminPanelBtn: "Panel Administratora",
   supportContactBtn: "Wiadomości & Pomoc",
   languageSelect: "Wybór języka",
-  resetData: "Zresetuj dane testowe",
+  resetData: "Zresetuj dane lokalne",
   logout: "Wyloguj",
   drawerStorageQuotaLabel: "Miejsce na pliki",
   drawerStorageOfWord: "z",
@@ -673,8 +673,7 @@ export const pl: Record<string, string> = {
     "Dostęp offline do wzorów pism i dowodów",
   drawerOfflineCacheDesc:
     "Przechowuj szablony UK (ERA 1996, ACAS) oraz wygenerowane pisma w pamięci telefonu",
-  drawerWorkOfflineSimTitle:
-    "Tryb pracy Offline (Test kolejkowania)",
+  drawerWorkOfflineSimTitle: "Tryb pracy Offline",
   drawerWorkOfflineSimDesc:
     "Wstrzymaj połączenie, aby kolejkować nowe pytania i pisma do późniejszej wysyłki",
   drawerPendingQueueHeader: "Oczekujące akcje w kolejce",
@@ -814,6 +813,9 @@ export const pl: Record<string, string> = {
   adminSupportSendReplyBtn: "Zapisz i wyślij odpowiedź",
   adminSupportMarkReadBtn: "Oznacz jako przeczytane",
   adminSupportReplySavedToast: "Odpowiedź została wysłana do użytkownika",
+  termsTestVersionPrefix: "Ważne:",
+  termsTestVersionBody:
+    "Ask Elon jest obecnie w wersji testowej. Korzystasz z aplikacji na własną odpowiedzialność. Odpowiedzi i dokumenty mają charakter informacyjny i nie zastępują porady prawnej.",
 };
 
 

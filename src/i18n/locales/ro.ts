@@ -243,7 +243,7 @@ export const ro: Record<string, string> = {
   adminPanelBtn: "Panou Administrator",
   supportContactBtn: "Mesaje & Ajutor",
   languageSelect: "Limbă",
-  resetData: "Resetează datele demo",
+  resetData: "Resetează datele locale",
   logout: "Deconectare",
   drawerStorageQuotaLabel: "Spațiu pentru fișiere",
   drawerStorageOfWord: "din",
@@ -676,8 +676,7 @@ export const ro: Record<string, string> = {
     "Acces offline la șabloane și scrisori",
   drawerOfflineCacheDesc:
     "Păstrează șabloanele legale UK și scrisorile în memoria locală",
-  drawerWorkOfflineSimTitle:
-    "Simulare Mod Offline (Test coadă)",
+  drawerWorkOfflineSimTitle: "Mod Offline",
   drawerWorkOfflineSimDesc:
     "Pune în coadă acțiunile noi pentru trimitere ulterioară",
   drawerPendingQueueHeader: "Acțiuni în așteptare",
@@ -817,6 +816,9 @@ export const ro: Record<string, string> = {
   adminSupportSendReplyBtn: "Salvează și trimite răspunsul",
   adminSupportMarkReadBtn: "Marchează ca citit",
   adminSupportReplySavedToast: "Răspunsul a fost trimis utilizatorului",
+  termsTestVersionPrefix: "Important:",
+  termsTestVersionBody:
+    "Ask Elon este în prezent în versiune de test. Folosești aplicația pe propria răspundere. Răspunsurile și documentele au caracter informativ și nu înlocuiesc consultanța juridică.",
 };
 
 

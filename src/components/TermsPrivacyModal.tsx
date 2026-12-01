@@ -2,7 +2,8 @@ import React, { useEffect, useState } from "react";
 import { useApp } from "../context/AppContext";
 import { Locale } from "../types";
 import { HandshakeOvalSvg } from "./LegalLetterFooter";
-import { X, ShieldCheck, Globe } from "lucide-react";
+import { getTranslation } from "../i18n/translations";
+import { X, ShieldCheck, Globe, AlertTriangle } from "lucide-react";
 
 interface TermsSection {
   num: number;
@@ -537,6 +538,23 @@ export const TermsPrivacyModal: React.FC<{ forceEnglish?: boolean }> = ({
               </div>
             </section>
           ))}
+
+          {/* Prominent Test Version Disclaimer Notice */}
+          <div
+            role="note"
+            className="w-full rounded-xl p-3.5 bg-[#FF7A18]/[0.12] border-[1.5px] border-[#FF7A18] flex items-start gap-3 text-sm leading-relaxed text-[#1E293B] dark:text-[#F8FAFC]"
+          >
+            <AlertTriangle
+              className="w-5 h-5 text-[#FF7A18] shrink-0 mt-0.5"
+              aria-hidden="true"
+            />
+            <p className="min-w-0 break-words">
+              <strong className="font-bold">
+                {getTranslation("termsTestVersionPrefix", docLocale)}
+              </strong>{" "}
+              {getTranslation("termsTestVersionBody", docLocale)}
+            </p>
+          </div>
         </div>
 
         {/* Footer with small 32px Handshake Graphic */}

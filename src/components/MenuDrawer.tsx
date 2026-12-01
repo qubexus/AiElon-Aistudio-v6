@@ -1542,44 +1542,46 @@ export const MenuDrawer: React.FC = () => {
                     </button>
                   </div>
 
-                  {/* Toggle 3: Simulate Offline Mode (for testing queue behavior) */}
-                  <div className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-[#0B2948]/80 border border-white/10">
-                    <div className="min-w-0">
-                      <p className="text-xs font-extrabold text-white">
-                        {locale === "pl"
-                          ? "Tryb pracy Offline (Test kolejkowania)"
-                          : locale === "ro"
-                          ? "Simulare Mod Offline (Test coadă)"
-                          : "Work Offline Mode (Queue Simulation)"}
-                      </p>
-                      <p className="text-[11px] text-[#9BB0C5] leading-snug mt-0.5">
-                        {locale === "pl"
-                          ? "Wstrzymaj połączenie, aby kolejkować nowe pytania i pisma do późniejszej wysyłki"
-                          : locale === "ro"
-                          ? "Pune în coadă acțiunile noi pentru trimitere ulterioară"
-                          : "Queue outgoing chat prompts, letters & notes until connection returns"}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={isSimulatedOffline}
-                      onClick={() => setIsSimulatedOffline(!isSimulatedOffline)}
-                      className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 cursor-pointer ${
-                        isSimulatedOffline
-                          ? "bg-[#D97724]"
-                          : "bg-[#051221] border-white/20"
-                      }`}
-                    >
-                      <span
-                        className={`inline-block h-5 w-5 transform rounded-full transition duration-200 ${
+                  {/* Toggle 3: Simulate Offline Mode (admin-only test tool) */}
+                  {user.role === "admin" && (
+                    <div className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-[#0B2948]/80 border border-white/10">
+                      <div className="min-w-0">
+                        <p className="text-xs font-extrabold text-white">
+                          {locale === "pl"
+                            ? "Tryb pracy Offline (Test kolejkowania)"
+                            : locale === "ro"
+                            ? "Simulare Mod Offline (Test coadă)"
+                            : "Work Offline Mode (Queue Simulation)"}
+                        </p>
+                        <p className="text-[11px] text-[#9BB0C5] leading-snug mt-0.5">
+                          {locale === "pl"
+                            ? "Wstrzymaj połączenie, aby kolejkować nowe pytania i pisma do późniejszej wysyłki"
+                            : locale === "ro"
+                            ? "Pune în coadă acțiunile noi pentru trimitere ulterioară"
+                            : "Queue outgoing chat prompts, letters & notes until connection returns"}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={isSimulatedOffline}
+                        onClick={() => setIsSimulatedOffline(!isSimulatedOffline)}
+                        className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 cursor-pointer ${
                           isSimulatedOffline
-                            ? "translate-x-5 bg-black"
-                            : "translate-x-0 bg-[#8EA4BA]"
+                            ? "bg-[#D97724]"
+                            : "bg-[#051221] border-white/20"
                         }`}
-                      />
-                    </button>
-                  </div>
+                      >
+                        <span
+                          className={`inline-block h-5 w-5 transform rounded-full transition duration-200 ${
+                            isSimulatedOffline
+                              ? "translate-x-5 bg-black"
+                              : "translate-x-0 bg-[#8EA4BA]"
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {/* PENDING ACTIONS QUEUE LIST */}
@@ -1593,20 +1595,22 @@ export const MenuDrawer: React.FC = () => {
                         : `Pending Actions Queue (${totalPendingQueueCount})`}
                     </p>
 
-                    <button
-                      type="button"
-                      onClick={enqueueSampleOfflineAction}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#0B2948] hover:bg-[#123A63] border border-[#D97724]/40 text-[10px] font-extrabold text-[#D97724] transition-colors cursor-pointer"
-                    >
-                      <Plus className="w-3 h-3" />
-                      <span>
-                        {locale === "pl"
-                          ? "Dodaj do kolejki"
-                          : locale === "ro"
-                          ? "Adaugă în coadă"
-                          : "Queue test action"}
-                      </span>
-                    </button>
+                    {user.role === "admin" && (
+                      <button
+                        type="button"
+                        onClick={enqueueSampleOfflineAction}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#0B2948] hover:bg-[#123A63] border border-[#D97724]/40 text-[10px] font-extrabold text-[#D97724] transition-colors cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>
+                          {locale === "pl"
+                            ? "Dodaj do kolejki"
+                            : locale === "ro"
+                            ? "Adaugă în coadă"
+                            : "Queue test action"}
+                        </span>
+                      </button>
+                    )}
                   </div>
 
                   {totalPendingQueueCount === 0 ? (

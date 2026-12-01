@@ -31,8 +31,10 @@ function resolveServerPort(): number {
     const cliPort = Number(process.argv[portFlagIdx + 1]);
     if (Number.isFinite(cliPort) && cliPort > 0) return cliPort;
   }
-  const envPort = Number(process.env.PORT);
-  if (Number.isFinite(envPort) && envPort > 0) return envPort;
+  if (process.env.NODE_ENV === "production") {
+    const envPort = Number(process.env.PORT);
+    if (Number.isFinite(envPort) && envPort > 0) return envPort;
+  }
   return 3000;
 }
 
@@ -77,6 +79,11 @@ interface StripeEnvStatus {
 
 function getNormalizedAppUrl(): string {
   const raw = (process.env.APP_URL || "").trim();
+  if (raw.toLowerCase().includes("run.app")) {
+    console.warn(
+      "[Stripe Config] APP_URL points to Cloud Run, expected https://askelon.ai.studio"
+    );
+  }
   return raw.replace(/\/+$/, "");
 }
 
@@ -3480,20 +3487,9 @@ self.addEventListener("activate", (event) => {
         keys.filter((k) => k.startsWith("workbox-")).map((k) => caches.delete(k))
       );
     } catch {}
-    let clientsList = [];
-    try {
-      clientsList = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    } catch {}
     try {
       await self.registration.unregister();
     } catch {}
-    for (const client of clientsList) {
-      try {
-        if ("navigate" in client && client.url) {
-          await client.navigate(client.url);
-        }
-      } catch {}
-    }
   })());
 });
 `.trim();
@@ -3552,53 +3548,47 @@ self.addEventListener("activate", (event) => {
       next();
     });
 
-    try {
-      const { createServer: createViteServer } = await import("vite");
-      const hmrWatchDisabled = process.env.DISABLE_HMR === "true";
-      const rawAppUrl = (process.env.APP_URL || "").trim();
-      let proxyHmrOptions: {
-        protocol?: "ws" | "wss";
-        clientPort?: number;
-      } = {
-        clientPort: PORT,
-      };
+    // Start listening immediately so Nginx never sees ECONNREFUSED (502 -> warmup.html) while Vite initializes
+    let viteMiddlewares: express.RequestHandler | null = null;
+    let fallbackToStatic = false;
 
-      if (rawAppUrl) {
-        try {
-          const parsed = new URL(rawAppUrl);
-          const isHttps = parsed.protocol === "https:";
-          proxyHmrOptions = {
-            protocol: isHttps ? "wss" : "ws",
-            clientPort: parsed.port ? Number(parsed.port) : isHttps ? 443 : 80,
-          };
-        } catch {
-          // Ignore malformed APP_URL and fall back to default local HMR
-        }
-      }
-
-      const vite = await createViteServer({
-        server: {
-          middlewareMode: true,
-          host: "0.0.0.0",
-          port: PORT,
-          allowedHosts: true,
-          watch: hmrWatchDisabled ? null : undefined,
-          hmr: {
-            server: httpServer,
-            path: "@vite/hmr",
-            ...proxyHmrOptions,
+    const viteInitPromise = (async () => {
+      try {
+        const { createServer: createViteServer } = await import("vite");
+        const hmrWatchDisabled = process.env.DISABLE_HMR === "true";
+        const vite = await createViteServer({
+          server: {
+            middlewareMode: true,
+            host: "0.0.0.0",
+            port: PORT,
+            allowedHosts: true,
+            watch: hmrWatchDisabled ? null : undefined,
+            hmr: false,
           },
-        },
-        appType: "spa",
-      });
-      app.use(vite.middlewares);
-    } catch (viteErr: any) {
-      console.warn(
-        "[Server] Vite dev middleware unavailable; falling back to static dist/ serving:",
-        viteErr?.message || viteErr
-      );
-      mountProductionStatic();
-    }
+          appType: "spa",
+        });
+        viteMiddlewares = vite.middlewares;
+      } catch (viteErr: any) {
+        console.warn(
+          "[Server] Vite dev middleware unavailable; falling back to static dist/ serving:",
+          viteErr?.message || viteErr
+        );
+        fallbackToStatic = true;
+      }
+    })();
+
+    app.use(async (req, res, next) => {
+      if (!viteMiddlewares && !fallbackToStatic) {
+        await viteInitPromise;
+      }
+      if (viteMiddlewares) {
+        viteMiddlewares(req, res, next);
+        return;
+      }
+      next();
+    });
+
+    mountProductionStatic();
   } else {
     mountProductionStatic();
   }

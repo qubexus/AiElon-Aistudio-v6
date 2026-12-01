@@ -6,29 +6,6 @@ import { fileURLToPath, URL } from "node:url";
 
 const srcDir = fileURLToPath(new URL("./src", import.meta.url));
 
-function resolveHmrConfig() {
-  const rawAppUrl = (process.env.APP_URL || "").trim();
-  if (rawAppUrl) {
-    try {
-      const parsed = new URL(rawAppUrl);
-      const isHttps = parsed.protocol === "https:";
-      const clientPort = parsed.port ? Number(parsed.port) : isHttps ? 443 : 80;
-      return {
-        protocol: isHttps ? ("wss" as const) : ("ws" as const),
-        clientPort,
-        path: "@vite/hmr",
-      };
-    } catch {
-      // Fallback to local HMR settings if APP_URL is invalid
-    }
-  }
-
-  return {
-    clientPort: 3000,
-    path: "@vite/hmr",
-  };
-}
-
 // https://vitejs.dev/config/
 export default defineConfig(({ command }) => {
   const isBuild = command === "build";
@@ -203,7 +180,23 @@ export default defineConfig(({ command }) => {
     },
 
     optimizeDeps: {
-      include: ["react", "react-dom", "lucide-react", "jspdf", "framer-motion"],
+      include: [
+        "react",
+        "react-dom",
+        "react-dom/client",
+        "react/jsx-runtime",
+        "react/jsx-dev-runtime",
+        "lucide-react",
+        "jspdf",
+        "framer-motion",
+        "firebase/app",
+        "firebase/auth",
+        "firebase/firestore",
+        "@stripe/stripe-js",
+        "@stripe/react-stripe-js",
+        "clsx",
+        "tailwind-merge",
+      ],
     },
 
     server: {
@@ -212,7 +205,7 @@ export default defineConfig(({ command }) => {
       strictPort: true,
       allowedHosts: true,
       watch: hmrWatchDisabled ? null : undefined,
-      hmr: resolveHmrConfig(),
+      hmr: false,
     },
 
     preview: {

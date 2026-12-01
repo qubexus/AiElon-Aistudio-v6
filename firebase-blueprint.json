@@ -45,6 +45,25 @@
           "enum": ["google", "password"],
           "description": "Authentication provider identifier."
         },
+        "disabled": {
+          "type": "boolean",
+          "description": "Whether the account has been disabled by an administrator."
+        },
+        "lastEntryAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Timestamp of the user's most recent session or entry."
+        },
+        "lastEntryCity": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Approximate city of the user's most recent entry."
+        },
+        "lastEntryDevice": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Device and browser summary of the user's most recent entry."
+        },
         "acceptedTermsAt": {
           "type": "string",
           "maxLength": 40,
@@ -77,6 +96,18 @@
         "updatedAt",
         "lastLoginAt"
       ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Server-managed administrator role record. Read-only for verified admins; client writes strictly denied.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 254 },
+        "grantedBy": { "type": "string", "maxLength": 254 },
+        "grantedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["uid", "email", "grantedAt"]
     },
     "UserWorkspaceProfile": {
       "title": "UserWorkspaceProfile",
@@ -224,13 +255,18 @@
     },
     "SubscriptionRecord": {
       "title": "SubscriptionRecord",
-      "description": "Server-managed Stripe subscription state for a Firebase Auth user. Read-only for the owning user; all client writes strictly denied.",
+      "description": "Server-managed Stripe or admin-granted PRO subscription state for a Firebase Auth user.",
       "type": "object",
       "properties": {
         "status": {
           "type": "string",
           "enum": ["active", "trialing", "past_due", "canceled", "unpaid", "incomplete", "incomplete_expired", "paused", "none"],
-          "description": "Current Stripe subscription status."
+          "description": "Current subscription status."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["stripe", "admin_grant", "none"],
+          "description": "Origin of the subscription ('stripe' or 'admin_grant')."
         },
         "stripeCustomerId": {
           "type": "string",
@@ -244,13 +280,32 @@
         },
         "paidUntil": {
           "type": "string",
-          "format": "date-time",
           "maxLength": 40,
-          "description": "ISO-8601 end timestamp of the paid billing period."
+          "description": "ISO-8601 end timestamp of the paid billing period or null for indefinite admin_grant."
         },
         "cancelAtPeriodEnd": {
           "type": "boolean",
           "description": "Whether the subscription is scheduled to cancel at period end."
+        },
+        "grantedBy": {
+          "type": "string",
+          "maxLength": 254,
+          "description": "Admin email or UID who granted free PRO."
+        },
+        "grantedAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "ISO-8601 timestamp when free PRO was granted."
+        },
+        "grantReason": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Reason recorded by admin when granting free PRO."
+        },
+        "promoCode": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Promotion code redeemed on Stripe subscription."
         },
         "updatedAt": {
           "type": "string",
@@ -263,89 +318,24 @@
     },
     "AccessLogRecord": {
       "title": "AccessLogRecord",
-      "description": "Security and statistics log entry for visits, logins, and failed logins with 90-day retention and GDPR guest IP last-octet masking.",
+      "description": "Security and statistics log entry for visits, logins, and failed logins with 90-day retention.",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "Unique log identifier."
-        },
-        "who": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 254,
-          "description": "Actor identifier: user email/ID or 'gość'."
-        },
-        "userId": {
-          "type": "string",
-          "maxLength": 128,
-          "description": "Firebase UID of the authenticated user, or 'guest'."
-        },
-        "email": {
-          "type": "string",
-          "maxLength": 254,
-          "description": "User email if authenticated or attempted during login."
-        },
-        "role": {
-          "type": "string",
-          "enum": ["admin", "user", "guest"],
-          "description": "Actor role at the time of the event."
-        },
-        "eventType": {
-          "type": "string",
-          "enum": ["visit", "login", "failed_login"],
-          "description": "Type of access event."
-        },
-        "ip": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64,
-          "description": "Client IP from X-Forwarded-For (with last octet masked for guests)."
-        },
-        "city": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 120,
-          "description": "Approximate city resolved from IP."
-        },
-        "country": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 120,
-          "description": "Approximate country resolved from IP."
-        },
-        "ukDateTime": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64,
-          "description": "Formatted date and time in UK timezone (Europe/London)."
-        },
-        "ukDate": {
-          "type": "string",
-          "minLength": 8,
-          "maxLength": 16,
-          "description": "YYYY-MM-DD date in UK timezone (Europe/London) for daily aggregation."
-        },
-        "createdAtMs": {
-          "type": "number",
-          "description": "Creation epoch timestamp in milliseconds."
-        },
-        "expiresAtMs": {
-          "type": "number",
-          "description": "90-day retention expiration epoch timestamp in milliseconds."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of log creation."
-        },
-        "expiresAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Firestore TTL timestamp set to 90 days after creation."
-        }
+        "id": { "type": "string", "maxLength": 128 },
+        "who": { "type": "string", "minLength": 1, "maxLength": 254 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 254 },
+        "role": { "type": "string", "enum": ["admin", "user", "guest"] },
+        "eventType": { "type": "string", "enum": ["visit", "login", "failed_login"] },
+        "ip": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "city": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "country": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "ukDateTime": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "ukDate": { "type": "string", "minLength": 8, "maxLength": 16 },
+        "createdAtMs": { "type": "number" },
+        "expiresAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "id",
@@ -368,79 +358,164 @@
       "description": "User-to-administrator support message with optional admin reply.",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "Unique support message identifier."
-        },
-        "uid": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "description": "Firebase UID of the sending user."
-        },
-        "email": {
-          "type": "string",
-          "maxLength": 254,
-          "description": "Email address of the sending user."
-        },
-        "displayName": {
-          "type": "string",
-          "maxLength": 160,
-          "description": "Display name of the sending user."
-        },
-        "subject": {
-          "type": "string",
-          "maxLength": 200,
-          "description": "Optional subject line (0-200 chars)."
-        },
-        "text": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 2000,
-          "description": "Support message text (1-2000 chars)."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when message was sent."
-        },
-        "createdAtMs": {
-          "type": "number",
-          "description": "Client creation timestamp in milliseconds."
-        },
-        "status": {
-          "type": "string",
-          "enum": ["new", "read", "answered"],
-          "description": "Message handling status."
-        },
-        "adminReply": {
-          "type": "string",
-          "maxLength": 4000,
-          "description": "Administrator reply text."
-        },
-        "repliedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Timestamp when administrator replied."
-        },
-        "repliedAtMs": {
-          "type": "number",
-          "description": "Epoch milliseconds when administrator replied."
-        },
-        "userReadReply": {
-          "type": "boolean",
-          "description": "Whether the user has read the administrator reply."
-        }
+        "id": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 160 },
+        "subject": { "type": "string", "maxLength": 200 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdAtMs": { "type": "number" },
+        "status": { "type": "string", "enum": ["new", "read", "answered"] },
+        "adminReply": { "type": "string", "maxLength": 4000 },
+        "repliedAt": { "type": "string", "format": "date-time" },
+        "repliedAtMs": { "type": "number" },
+        "userReadReply": { "type": "boolean" }
       },
       "required": ["id", "uid", "email", "displayName", "subject", "text", "createdAt", "createdAtMs", "status"]
+    },
+    "SupportThreadRecord": {
+      "title": "SupportThreadRecord",
+      "description": "Two-way support conversation thread between a user and administrator.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 160 },
+        "subject": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["open", "closed"] },
+        "lastMessageAt": { "type": "string", "maxLength": 40 },
+        "lastMessagePreview": { "type": "string", "maxLength": 500 },
+        "unreadByUser": { "type": "boolean" },
+        "unreadByAdmin": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "uid", "email", "displayName", "subject", "status", "lastMessageAt", "unreadByUser", "unreadByAdmin"]
+    },
+    "AnnouncementRecord": {
+      "title": "AnnouncementRecord",
+      "description": "Multi-language administrator announcement targeted to all, pro, free, or selected users.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "titlePl": { "type": "string", "maxLength": 240 },
+        "titleEn": { "type": "string", "maxLength": 240 },
+        "titleRo": { "type": "string", "maxLength": 240 },
+        "bodyPl": { "type": "string", "maxLength": 8000 },
+        "bodyEn": { "type": "string", "maxLength": 8000 },
+        "bodyRo": { "type": "string", "maxLength": 8000 },
+        "targetType": { "type": "string", "enum": ["all", "pro", "free", "selected"] },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "expiresAt": { "type": "string", "maxLength": 40 },
+        "createdBy": { "type": "string", "maxLength": 254 }
+      },
+      "required": ["id", "titlePl", "titleEn", "titleRo", "bodyPl", "bodyEn", "bodyRo", "targetType", "createdAt"]
+    },
+    "AnnouncementReadRecord": {
+      "title": "AnnouncementReadRecord",
+      "description": "Per-user read receipt for an announcement.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "announcementId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "readAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "announcementId", "uid", "readAt"]
+    },
+    "AdminAuditLogRecord": {
+      "title": "AdminAuditLogRecord",
+      "description": "Server-managed audit trail of administrative actions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "who": { "type": "string", "maxLength": 254 },
+        "action": { "type": "string", "maxLength": 120 },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "when": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "who", "action", "when"]
+    },
+    "ActivityEventRecord": {
+      "title": "ActivityEventRecord",
+      "description": "Server-managed user action or data pull event with 90-day retention.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "category": { "type": "string", "enum": ["action", "data_pull"] },
+        "type": { "type": "string", "maxLength": 80 },
+        "timestamp": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "uid", "category", "type", "timestamp"]
+    },
+    "ActivityCountRecord": {
+      "title": "ActivityCountRecord",
+      "description": "Server-managed daily aggregated action and data pull counters per user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 16 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "uid", "date", "updatedAt"]
+    },
+    "UsageRecord": {
+      "title": "UsageRecord",
+      "description": "Server-managed 5 GB file storage usage counter per user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "bytesUsed": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["uid", "bytesUsed", "updatedAt"]
+    },
+    "ConfigRecord": {
+      "title": "ConfigRecord",
+      "description": "Server-managed application configuration document (e.g., config/promo).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "updatedAt"]
+    },
+    "PopupRecord": {
+      "title": "PopupRecord",
+      "description": "Server-managed targeted popup campaign created by an administrator.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["draft", "active", "disabled", "deleted"] },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "status", "createdAt", "updatedAt"]
+    },
+    "PopupViewRecord": {
+      "title": "PopupViewRecord",
+      "description": "Server-managed per-user popup view and permanent dismissal state.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "popupId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "dismissed": { "type": "boolean" }
+      },
+      "required": ["id", "popupId", "uid", "dismissed"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserAccount" },
-      "description": "Private authenticated user account profiles containing PII (email, displayName), strictly isolated to the document owner or verified admin."
+      "description": "Private authenticated user account profiles containing PII (email, displayName), isolated to the document owner or verified admin."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Server-managed admin registry. Read-only for verified admins; client writes strictly denied."
     },
     "/userProfiles/{profileId}": {
       "schema": { "$ref": "#/entities/UserWorkspaceProfile" },
@@ -472,15 +547,55 @@
     },
     "/subscriptions/{userId}": {
       "schema": { "$ref": "#/entities/SubscriptionRecord" },
-      "description": "Server-managed Stripe subscription state per Firebase UID. Readable by owner or verified admin; admin can reset test fields upon explicit confirmation."
+      "description": "Server-managed Stripe or admin_grant subscription state per Firebase UID."
     },
     "/access_logs/{logId}": {
       "schema": { "$ref": "#/entities/AccessLogRecord" },
-      "description": "Admin-only access and login statistics logs with 90-day TTL retention and guest IP last-octet masking."
+      "description": "Admin-only access and login statistics logs with 90-day TTL retention."
     },
     "/support_messages/{messageId}": {
       "schema": { "$ref": "#/entities/SupportMessageRecord" },
-      "description": "User-to-administrator support messages readable by the sender or admin, with admin reply support."
+      "description": "User-to-administrator support messages readable by the sender or admin."
+    },
+    "/support_threads/{threadId}": {
+      "schema": { "$ref": "#/entities/SupportThreadRecord" },
+      "description": "Two-way support conversation threads between users and administrators."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/AnnouncementRecord" },
+      "description": "Multi-language announcements published by administrators."
+    },
+    "/announcement_reads/{readId}": {
+      "schema": { "$ref": "#/entities/AnnouncementReadRecord" },
+      "description": "Per-user read receipts for announcements."
+    },
+    "/admin_audit_log/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLogRecord" },
+      "description": "Server-managed audit log of administrative actions."
+    },
+    "/activity_events/{eventId}": {
+      "schema": { "$ref": "#/entities/ActivityEventRecord" },
+      "description": "Server-managed activity and data-pull events with 90-day retention."
+    },
+    "/activity_counts/{countId}": {
+      "schema": { "$ref": "#/entities/ActivityCountRecord" },
+      "description": "Server-managed daily aggregated activity and data-pull counters."
+    },
+    "/usage/{userId}": {
+      "schema": { "$ref": "#/entities/UsageRecord" },
+      "description": "Server-managed 5 GB storage usage record per user."
+    },
+    "/config/{configId}": {
+      "schema": { "$ref": "#/entities/ConfigRecord" },
+      "description": "Server-managed application configuration documents."
+    },
+    "/popups/{popupId}": {
+      "schema": { "$ref": "#/entities/PopupRecord" },
+      "description": "Server-managed targeted popup campaigns."
+    },
+    "/popup_views/{viewId}": {
+      "schema": { "$ref": "#/entities/PopupViewRecord" },
+      "description": "Server-managed per-user popup view and permanent dismissal records."
     }
   }
 }

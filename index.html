@@ -50,16 +50,8 @@
           if (isPreviewOrigin) {
             if ("serviceWorker" in navigator && navigator.serviceWorker && typeof navigator.serviceWorker.getRegistrations === "function") {
               navigator.serviceWorker.getRegistrations().then(function (regs) {
-                var hadRegs = regs && regs.length > 0;
-                Promise.all(
-                  regs.map(function (reg) {
-                    try { return reg.unregister(); } catch (e) { return Promise.resolve(false); }
-                  })
-                ).then(function () {
-                  if (hadRegs && navigator.serviceWorker.controller && !sessionStorage.getItem("ask_elon_sw_cleared")) {
-                    sessionStorage.setItem("ask_elon_sw_cleared", "1");
-                    window.location.reload();
-                  }
+                regs.forEach(function (reg) {
+                  try { reg.unregister(); } catch (e) {}
                 });
               }).catch(function () {});
             }
