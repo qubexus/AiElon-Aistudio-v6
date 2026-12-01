@@ -27,7 +27,15 @@ function getCacheUrl(uid: string, resource: "cases" | "chat" | "profile"): strin
 }
 
 function hasCacheStorage(): boolean {
-  return typeof window !== "undefined" && "caches" in window && typeof window.caches?.open === "function";
+  try {
+    return (
+      typeof window !== "undefined" &&
+      "caches" in window &&
+      typeof window.caches?.open === "function"
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -38,44 +46,100 @@ export function registerAskElonServiceWorker(options?: {
   onOfflineReady?: () => void;
   onNeedRefresh?: () => void;
 }): () => void {
-  if (typeof window === "undefined" || !("serviceWorker" in navigator)) {
-    return () => {};
-  }
-
-  let updateIntervalId: ReturnType<typeof setInterval> | null = null;
-
   try {
-    registerSW({
-      immediate: true,
-      onOfflineReady() {
-        options?.onOfflineReady?.();
-      },
-      onNeedRefresh() {
-        options?.onNeedRefresh?.();
-      },
-      onRegisteredSW(_swUrl, registration) {
-        if (!registration) return;
-        // Periodically check for updated Workbox service worker assets (every 60 min)
-        updateIntervalId = setInterval(() => {
+    if (typeof window === "undefined" || typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
+      return () => {};
+    }
+
+    const swContainer = navigator.serviceWorker;
+    if (!swContainer) {
+      return () => {};
+    }
+
+    // In development, unregister any previously installed dev service worker so refreshes always load fresh code
+    if (import.meta.env.DEV) {
+      if (typeof swContainer.getRegistrations === "function") {
+        void swContainer
+          .getRegistrations()
+          .then((registrations) => {
+            registrations.forEach((registration) => {
+              void registration.unregister().catch(() => {});
+            });
+          })
+          .catch(() => {});
+      }
+
+      if (hasCacheStorage()) {
+        void window.caches
+          .keys()
+          .then((keys) => {
+            keys
+              .filter((k) => k.startsWith("workbox-"))
+              .forEach((k) => {
+                void window.caches.delete(k).catch(() => {});
+              });
+          })
+          .catch(() => {});
+      }
+      return () => {};
+    }
+
+    let updateIntervalId: ReturnType<typeof setInterval> | null = null;
+    let reloadingForSwUpdate = false;
+    const hadController = Boolean(swContainer.controller);
+
+    const handleControllerChange = () => {
+      if (!hadController || reloadingForSwUpdate) return;
+      reloadingForSwUpdate = true;
+      window.location.reload();
+    };
+
+    swContainer.addEventListener("controllerchange", handleControllerChange);
+
+    try {
+      registerSW({
+        immediate: true,
+        onOfflineReady() {
+          options?.onOfflineReady?.();
+        },
+        onNeedRefresh() {
+          options?.onNeedRefresh?.();
+        },
+        onRegisteredSW(_swUrl, registration) {
+          if (!registration) return;
+          // Immediately check for updated assets on load, then periodically (every 60 min)
           if (typeof navigator !== "undefined" && navigator.onLine) {
             void registration.update().catch(() => {});
           }
-        }, 60 * 60 * 1000);
-      },
-      onRegisterError(error) {
-        console.warn("Service worker registration skipped or failed:", error);
-      },
-    });
-  } catch (err) {
-    console.warn("Unable to initialize Workbox service worker:", err);
-  }
-
-  return () => {
-    if (updateIntervalId !== null) {
-      clearInterval(updateIntervalId);
-      updateIntervalId = null;
+          updateIntervalId = setInterval(() => {
+            if (typeof navigator !== "undefined" && navigator.onLine) {
+              void registration.update().catch(() => {});
+            }
+          }, 60 * 60 * 1000);
+        },
+        onRegisterError(error) {
+          console.warn("Service worker registration skipped or failed:", error);
+        },
+      });
+    } catch (err) {
+      console.warn("Unable to initialize Workbox service worker:", err);
     }
-  };
+
+    return () => {
+      try {
+        swContainer.removeEventListener("controllerchange", handleControllerChange);
+      } catch {
+        // Ignore cleanup errors in restricted iframe contexts
+      }
+      if (updateIntervalId !== null) {
+        clearInterval(updateIntervalId);
+        updateIntervalId = null;
+      }
+    };
+  } catch (err) {
+    console.warn("Service worker access blocked in current browser context:", err);
+    return () => {};
+  }
 }
 
 /**

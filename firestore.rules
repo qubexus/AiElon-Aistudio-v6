@@ -98,7 +98,7 @@ service cloud.firestore {
       data.role is string &&
       data.role in ['user', 'admin'] &&
       data.provider is string &&
-      data.provider == 'google' &&
+      data.provider in ['google', 'password'] &&
       (!('acceptedTermsAt' in data) || (data.acceptedTermsAt is string && data.acceptedTermsAt.size() <= 40)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp &&
@@ -401,7 +401,7 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if false;
 
-      allow create: if isVerifiedUser() &&
+      allow create: if isSignedIn() &&
         isValidId(userId) &&
         isOwner(userId) &&
         isValidUserAccount(incoming(), userId) &&
@@ -411,7 +411,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().lastLoginAt == request.time;
 
-      allow update: if isVerifiedUser() &&
+      allow update: if isSignedIn() &&
         isValidId(userId) &&
         isValidUserAccount(incoming(), userId) &&
         incoming().uid == existing().uid &&

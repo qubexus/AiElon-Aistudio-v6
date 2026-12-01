@@ -1,22 +1,29 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import { loadStripe, Stripe as StripeJs, Appearance } from "@stripe/stripe-js";
+import { Elements, PaymentElement, useStripe, useElements } from "@stripe/react-stripe-js";
+import { motion, useReducedMotion } from "framer-motion";
 import {
-  CheckCircle2,
-  CreditCard,
-  ExternalLink,
-  Loader2,
-  LogOut,
-  RefreshCw,
-  ShieldCheck,
-  Sparkles,
-  Tag,
+  AlertCircle,
   AlertTriangle,
+  Check,
+  CreditCard,
+  Loader2,
+  Lock,
+  LogOut,
+  Moon,
+  RefreshCw,
+  Sun,
+  Tag,
+  X,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useApp } from "../context/AppContext";
 import { useSubscription } from "../context/SubscriptionContext";
+import { useHaptics } from "../hooks/useHaptics";
 import {
-  createStripeCheckoutSession,
-  navigateToStripeUrl,
+  fetchStripePaymentConfig,
+  validatePromoCode,
+  createEmbeddedSubscription,
 } from "../services/paymentService";
 import { AskElonShieldLogo } from "./AskElonShieldLogo";
 import { Locale } from "../types";
@@ -28,63 +35,366 @@ interface SubscriptionGateScreenProps {
 const POLL_INTERVAL_MS = 2000;
 const POLL_MAX_DURATION_MS = 30000;
 
+const PLUS_JAKARTA_FONT_CSS =
+  "https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap";
+
+const LOCALE_OPTIONS: { code: Locale; label: string; short: string }[] = [
+  { code: "en", label: "English (UK)", short: "UK" },
+  { code: "pl", label: "Polski", short: "PL" },
+  { code: "ro", label: "Română", short: "RO" },
+];
+
 function clearPaymentQueryParams(): void {
   if (typeof window === "undefined") return;
   try {
     const url = new URL(window.location.href);
     url.searchParams.delete("platnosc");
     url.searchParams.delete("session_id");
+    url.searchParams.delete("payment_intent");
+    url.searchParams.delete("payment_intent_client_secret");
+    url.searchParams.delete("redirect_status");
     window.history.replaceState({}, document.title, url.pathname + url.search + url.hash);
   } catch {
     // Ignore history API errors
   }
 }
 
+function buildStripeAppearance(themeMode: "dark" | "light"): Appearance {
+  const isDark = themeMode === "dark";
+
+  if (isDark) {
+    return {
+      theme: "night",
+      variables: {
+        colorPrimary: "#2DD4BF",
+        colorBackground: "#141B23",
+        colorText: "#F1F5F9",
+        colorTextSecondary: "#94A3B8",
+        colorTextPlaceholder: "#94A3B8",
+        colorDanger: "#F87171",
+        colorIcon: "#94A3B8",
+        colorIconTabSelected: "#2DD4BF",
+        fontFamily: "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif",
+        fontSizeBase: "14px",
+        spacingUnit: "4px",
+        borderRadius: "12px",
+      },
+      rules: {
+        ".Input": {
+          backgroundColor: "#141B23",
+          border: "1px solid #2C3847",
+          boxShadow: "none",
+          color: "#F1F5F9",
+          paddingTop: "11px",
+          paddingBottom: "11px",
+        },
+        ".Input:hover": {
+          borderColor: "#3B4B5E",
+        },
+        ".Input:focus": {
+          borderColor: "#2DD4BF",
+          boxShadow: "0 0 0 1px #2DD4BF",
+        },
+        ".Input--invalid": {
+          borderColor: "#F87171",
+          boxShadow: "none",
+        },
+        ".Label": {
+          color: "#CBD5E1",
+          fontSize: "12px",
+          fontWeight: "600",
+          marginBottom: "6px",
+        },
+        ".Tab": {
+          backgroundColor: "#141B23",
+          border: "1px solid #2C3847",
+          boxShadow: "none",
+          color: "#94A3B8",
+        },
+        ".Tab:hover": {
+          backgroundColor: "#1E2732",
+          color: "#F1F5F9",
+        },
+        ".Tab--selected": {
+          backgroundColor: "#1E2732",
+          borderColor: "#2DD4BF",
+          boxShadow: "none",
+          color: "#F1F5F9",
+        },
+        ".Error": {
+          color: "#FCA5A5",
+          fontSize: "12px",
+        },
+      },
+    };
+  }
+
+  return {
+    theme: "stripe",
+    variables: {
+      colorPrimary: "#0F766E",
+      colorBackground: "#F8FAFC",
+      colorText: "#1E293B",
+      colorTextSecondary: "#64748B",
+      colorTextPlaceholder: "#94A3B8",
+      colorDanger: "#DC2626",
+      colorIcon: "#64748B",
+      colorIconTabSelected: "#0F766E",
+      fontFamily: "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif",
+      fontSizeBase: "14px",
+      spacingUnit: "4px",
+      borderRadius: "12px",
+    },
+    rules: {
+      ".Input": {
+        backgroundColor: "#F8FAFC",
+        border: "1px solid #E2E8F0",
+        boxShadow: "none",
+        color: "#1E293B",
+        paddingTop: "11px",
+        paddingBottom: "11px",
+      },
+      ".Input:hover": {
+        borderColor: "#CBD5E1",
+      },
+      ".Input:focus": {
+        borderColor: "#0F766E",
+        boxShadow: "0 0 0 1px #0F766E",
+      },
+      ".Input--invalid": {
+        borderColor: "#DC2626",
+        boxShadow: "none",
+      },
+      ".Label": {
+        color: "#475569",
+        fontSize: "12px",
+        fontWeight: "600",
+        marginBottom: "6px",
+      },
+      ".Tab": {
+        backgroundColor: "#F8FAFC",
+        border: "1px solid #E2E8F0",
+        boxShadow: "none",
+        color: "#64748B",
+      },
+      ".Tab:hover": {
+        backgroundColor: "#FFFFFF",
+        color: "#0F172A",
+      },
+      ".Tab--selected": {
+        backgroundColor: "#FFFFFF",
+        borderColor: "#0F766E",
+        boxShadow: "none",
+        color: "#0F172A",
+      },
+      ".Error": {
+        color: "#B91C1C",
+        fontSize: "12px",
+      },
+    },
+  };
+}
+
+function formatGbpAmount(amount: number, locale: Locale): string {
+  const fixed = amount.toFixed(2);
+  if (locale === "pl" || locale === "ro") {
+    return `${fixed.replace(".", ",")} GBP`;
+  }
+  return `${fixed} GBP`;
+}
+
+interface EmbeddedPaymentFormProps {
+  appearance: Appearance;
+  returnBaseUrl: string;
+  payLabel: string;
+  processingLabel: string;
+  amountLabel: string;
+  disabledExternal: boolean;
+  onPaymentConfirmed: (paymentIntentId?: string) => void;
+  onPaymentError: (message: string | null) => void;
+}
+
+const EmbeddedPaymentForm: React.FC<EmbeddedPaymentFormProps> = ({
+  appearance,
+  returnBaseUrl,
+  payLabel,
+  processingLabel,
+  amountLabel,
+  disabledExternal,
+  onPaymentConfirmed,
+  onPaymentError,
+}) => {
+  const stripe = useStripe();
+  const elements = useElements();
+  const [elementReady, setElementReady] = useState(false);
+  const [isConfirming, setIsConfirming] = useState(false);
+
+  // Dynamically update Stripe Payment Element theme whenever light/dark mode switches
+  useEffect(() => {
+    if (elements) {
+      elements.update({ appearance });
+    }
+  }, [elements, appearance]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!stripe || !elements || isConfirming || disabledExternal) {
+      return;
+    }
+
+    onPaymentError(null);
+    setIsConfirming(true);
+
+    try {
+      const originFallback =
+        typeof window !== "undefined" ? window.location.origin.replace(/\/+$/, "") : "";
+      const safeBase = (returnBaseUrl || originFallback).replace(/\/+$/, "");
+
+      const { error, paymentIntent } = await stripe.confirmPayment({
+        elements,
+        confirmParams: {
+          return_url: `${safeBase}/?platnosc=ok`,
+        },
+        redirect: "if_required",
+      });
+
+      if (error) {
+        onPaymentError(error.message || "Payment failed. Please check your details and try again.");
+        setIsConfirming(false);
+        return;
+      }
+
+      if (
+        paymentIntent &&
+        (paymentIntent.status === "succeeded" ||
+          paymentIntent.status === "processing" ||
+          paymentIntent.status === "requires_capture")
+      ) {
+        onPaymentConfirmed(paymentIntent.id);
+        return;
+      }
+
+      onPaymentConfirmed(paymentIntent?.id);
+    } catch (err: any) {
+      onPaymentError(err?.message || "Unexpected error while confirming payment.");
+      setIsConfirming(false);
+    }
+  };
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-4">
+      <div className="min-h-[168px]">
+        <PaymentElement
+          onReady={() => setElementReady(true)}
+          options={{
+            layout: "tabs",
+          }}
+        />
+      </div>
+
+      <button
+        type="submit"
+        disabled={!stripe || !elements || !elementReady || isConfirming || disabledExternal}
+        className="w-full min-h-[48px] py-3 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D9488] dark:bg-[#2DD4BF] dark:hover:bg-[#14B8A6] disabled:opacity-60 text-white dark:text-[#141B23] text-sm font-extrabold flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
+      >
+        {isConfirming ? (
+          <>
+            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            <span>{processingLabel}</span>
+          </>
+        ) : (
+          <>
+            <CreditCard className="w-4 h-4 shrink-0" />
+            <span>
+              {payLabel} · {amountLabel}
+            </span>
+          </>
+        )}
+      </button>
+    </form>
+  );
+};
+
 export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
   onOpenEnglishTerms,
 }) => {
   const { firebaseUser, signOutGoogle } = useAuth();
-  const { locale, setLocale, logoutAndClearDevice } = useApp();
+  const { locale, setLocale, themeMode, toggleThemeMode, logoutAndClearDevice } = useApp();
   const {
     subscriptionActive,
-    stripeConfigured,
     subscriptionError,
     refreshSubscriptionStatus,
   } = useSubscription();
+  const haptics = useHaptics();
+  const prefersReducedMotion = useReducedMotion();
 
-  // Default display language is EN (primary), while respecting PL / RO selection
   const activeLocale: Locale = locale === "pl" || locale === "ro" ? locale : "en";
 
+  const [logoLoadFailed, setLogoLoadFailed] = useState(false);
+  const [isSigningOut, setIsSigningOut] = useState(false);
+
+  // Payment verification / 3DS return polling state
   const [paymentReturnState, setPaymentReturnState] = useState<
     "idle" | "checking" | "timed_out" | "cancelled"
   >(() => {
     if (typeof window === "undefined") return "idle";
-    const p = new URLSearchParams(window.location.search).get("platnosc");
-    if (p === "ok") return "checking";
-    if (p === "anulowano") return "cancelled";
+    const params = new URLSearchParams(window.location.search);
+    const p = params.get("platnosc");
+    const redirectStatus = params.get("redirect_status");
+    if (p === "ok" || redirectStatus === "succeeded" || redirectStatus === "processing") {
+      return "checking";
+    }
+    if (p === "anulowano" || redirectStatus === "failed") {
+      return "cancelled";
+    }
     return "idle";
   });
 
-  const sessionIdFromUrlRef = useRef<string | undefined>(
+  const paymentIntentIdRef = useRef<string | undefined>(
+    typeof window !== "undefined"
+      ? new URLSearchParams(window.location.search).get("payment_intent") || undefined
+      : undefined
+  );
+  const sessionIdRef = useRef<string | undefined>(
     typeof window !== "undefined"
       ? new URLSearchParams(window.location.search).get("session_id") || undefined
       : undefined
   );
 
   const [pollElapsedSec, setPollElapsedSec] = useState(0);
-  const [isStartingCheckout, setIsStartingCheckout] = useState(false);
-  const [checkoutError, setCheckoutError] = useState<string | null>(null);
-  const [manualStripeUrl, setManualStripeUrl] = useState<string | null>(null);
-  const [isSigningOut, setIsSigningOut] = useState(false);
 
-  // Clean ?platnosc=anulowano from address bar once captured in state
+  // Stripe Payment Element state
+  const [stripePromise, setStripePromise] = useState<Promise<StripeJs | null> | null>(null);
+  const [appUrl, setAppUrl] = useState<string>("");
+  const [configError, setConfigError] = useState<string | null>(null);
+  const [isLoadingStripe, setIsLoadingStripe] = useState<boolean>(true);
+
+  // Subscription clientSecret & amount state
+  const [clientSecret, setClientSecret] = useState<string | null>(null);
+  const [amountDue, setAmountDue] = useState<number>(9.99);
+  const [isLoadingIntent, setIsLoadingIntent] = useState<boolean>(false);
+  const [paymentError, setPaymentError] = useState<string | null>(null);
+
+  // Promo code state (plain app text input — zero card inputs!)
+  const [promoInput, setPromoInput] = useState<string>("");
+  const [appliedPromoCode, setAppliedPromoCode] = useState<string | null>(null);
+  const [appliedPromoAmount, setAppliedPromoAmount] = useState<number | null>(null);
+  const [isCheckingPromo, setIsCheckingPromo] = useState<boolean>(false);
+  const [promoError, setPromoError] = useState<string | null>(null);
+
+  const intentRequestCounterRef = useRef<number>(0);
+
+  // Build Stripe Appearance dynamically from exact Ask Elon theme tokens
+  const stripeAppearance = useMemo(() => buildStripeAppearance(themeMode), [themeMode]);
+
+  // Clean cancelled query param from URL once captured
   useEffect(() => {
     if (paymentReturnState === "cancelled") {
       clearPaymentQueryParams();
     }
   }, [paymentReturnState]);
 
-  // Poll GET /api/payments/status every 2s (max 30s) when returning from ?platnosc=ok
+  // Poll GET /api/payments/status every 2s (max 30s) after confirmation or 3DS redirect return
   useEffect(() => {
     if (paymentReturnState !== "checking") return;
     if (subscriptionActive) {
@@ -101,7 +411,8 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
       setPollElapsedSec(Math.min(30, Math.floor(elapsed / 1000)));
 
       const result = await refreshSubscriptionStatus({
-        sessionId: sessionIdFromUrlRef.current,
+        sessionId: sessionIdRef.current,
+        paymentIntentId: paymentIntentIdRef.current,
         reconcile: true,
       });
 
@@ -128,38 +439,138 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
     };
   }, [paymentReturnState, subscriptionActive, refreshSubscriptionStatus]);
 
-  const [redirectMode, setRedirectMode] = useState<"popup" | "blocked" | null>(null);
+  // Initialize subscription PaymentIntent (called on mount and whenever promo code is applied/cleared)
+  const initializeSubscriptionIntent = useCallback(
+    async (promoCode?: string | null) => {
+      const reqId = ++intentRequestCounterRef.current;
+      setIsLoadingIntent(true);
+      setPaymentError(null);
 
-  const handleStartCheckout = async () => {
-    setCheckoutError(null);
-    setManualStripeUrl(null);
-    setRedirectMode(null);
-    setIsStartingCheckout(true);
-    try {
-      const { url } = await createStripeCheckoutSession();
-      const mode = navigateToStripeUrl(url);
-      if (mode === "popup" || mode === "blocked") {
-        setManualStripeUrl(url);
-        setRedirectMode(mode);
+      try {
+        const res = await createEmbeddedSubscription(promoCode || undefined);
+        if (reqId !== intentRequestCounterRef.current) return;
+
+        if (res.alreadyActive) {
+          await refreshSubscriptionStatus({ reconcile: true });
+          return;
+        }
+
+        setClientSecret(res.clientSecret || null);
+        setAmountDue(typeof res.amountDue === "number" ? res.amountDue : 9.99);
+      } catch (err: any) {
+        if (reqId !== intentRequestCounterRef.current) return;
+        setPaymentError(err?.message || "Could not prepare Stripe payment form.");
+      } finally {
+        if (reqId === intentRequestCounterRef.current) {
+          setIsLoadingIntent(false);
+        }
       }
-    } catch (err: any) {
-      console.error("[Stripe Checkout] Button click failed:", err);
-      setCheckoutError(
-        err?.message ||
-          (activeLocale === "pl"
-            ? "Nie udało się rozpocząć płatności"
-            : activeLocale === "ro"
-            ? "Nu s-a putut iniția plata"
-            : "Failed to start payment")
+    },
+    [refreshSubscriptionStatus]
+  );
+
+  // KROK 1 + 3: Load Stripe publishable key from GET /api/payments/config and initialize Payment Element
+  useEffect(() => {
+    if (paymentReturnState === "checking") return;
+    let cancelled = false;
+
+    const bootStripe = async () => {
+      setIsLoadingStripe(true);
+      setConfigError(null);
+      try {
+        const cfg = await fetchStripePaymentConfig();
+        if (cancelled) return;
+        setAppUrl(cfg.appUrl);
+        setStripePromise(loadStripe(cfg.publishableKey));
+        await initializeSubscriptionIntent(null);
+      } catch (err: any) {
+        if (cancelled) return;
+        setConfigError(
+          err?.message ||
+            "Stripe TEST mode keys are not yet configured in server environment secrets."
+        );
+      } finally {
+        if (!cancelled) {
+          setIsLoadingStripe(false);
+        }
+      }
+    };
+
+    void bootStripe();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [firebaseUser?.uid, initializeSubscriptionIntent, paymentReturnState]);
+
+  const handleApplyPromo = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const cleaned = promoInput.trim();
+    if (!cleaned) {
+      setPromoError(
+        activeLocale === "pl"
+          ? "Wpisz kod promocyjny."
+          : activeLocale === "ro"
+          ? "Introdu un cod promoțional."
+          : "Enter a promo code."
       );
+      return;
+    }
+
+    haptics.select();
+    setPromoError(null);
+    setPaymentError(null);
+    setIsCheckingPromo(true);
+
+    try {
+      const result = await validatePromoCode(cleaned);
+      if (!result.valid || !result.code) {
+        setPromoError(
+          result.error ||
+            (activeLocale === "pl"
+              ? "Kod promocyjny jest nieprawidłowy lub wygasł."
+              : activeLocale === "ro"
+              ? "Codul promoțional este invalid sau a expirat."
+              : "Promo code is invalid or expired.")
+        );
+        return;
+      }
+
+      setAppliedPromoCode(result.code);
+      setAppliedPromoAmount(
+        typeof result.firstAmount === "number" ? result.firstAmount : 4.99
+      );
+      setPromoInput(result.code);
+      await initializeSubscriptionIntent(result.code);
+    } catch (err: any) {
+      setPromoError(err?.message || "Could not verify promo code.");
     } finally {
-      setIsStartingCheckout(false);
+      setIsCheckingPromo(false);
     }
   };
 
-  const handleManualRetryStatus = async () => {
-    setPaymentReturnState("checking");
+  const handleRemovePromo = async () => {
+    haptics.select();
+    setAppliedPromoCode(null);
+    setAppliedPromoAmount(null);
+    setPromoInput("");
+    setPromoError(null);
+    setPaymentError(null);
+    await initializeSubscriptionIntent(null);
+  };
+
+  const handlePaymentConfirmed = (paymentIntentId?: string) => {
+    haptics.success();
+    if (paymentIntentId) {
+      paymentIntentIdRef.current = paymentIntentId;
+    }
     setPollElapsedSec(0);
+    setPaymentReturnState("checking");
+  };
+
+  const handleManualRetryStatus = () => {
+    setPollElapsedSec(0);
+    setPaymentReturnState("checking");
   };
 
   const handleSignOut = async () => {
@@ -172,405 +583,585 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
     }
   };
 
+  const elementsOptions = useMemo(() => {
+    if (!clientSecret) return undefined;
+    return {
+      clientSecret,
+      appearance: stripeAppearance,
+      fonts: [{ cssSrc: PLUS_JAKARTA_FONT_CSS }],
+    };
+  }, [clientSecret, stripeAppearance]);
+
+  const formattedDueNow = formatGbpAmount(amountDue, activeLocale);
+
   const copy = {
     en: {
-      screenTitle: "Choose a plan",
-      screenSubtitle: "Activate Ask Elon PRO to unlock your UK employment law workspace.",
-      planBadge: "ASK ELON PRO",
-      planTitle: "Ask Elon PRO Subscription",
-      priceAndPromo:
-        "9.99 GBP / month. Launch offer: first month 4.99 GBP for the first 50 customers (code ASKELON50)",
-      promoHint: "Enter promo code ASKELON50 at Stripe Checkout to get your first month for 4.99 GBP.",
-      features: [
-        "Unlimited AI UK employment law chat (EN, PL, RO)",
-        "Ready-to-send formal English HR letters (ACAS, ERA 1996, SSP, SAR)",
-        "Payslip & workplace document audits and case organizer",
-        "Cancel or resume anytime in Stripe Billing Portal",
+      eyebrow: "Ask Elon PRO · UK Employment Rights Workspace",
+      heroTitle: "Activate Ask Elon PRO to unlock your full UK workplace toolkit.",
+      heroSubtitle:
+        "Complete your subscription securely inside Ask Elon — no redirects, instant access to AI guidance and formal English HR letters.",
+      highlights: [
+        {
+          title: "01. Unlimited UK employment law chat",
+          desc: "Ask Elon in English, Polish, or Romanian with exact ACAS, ERA 1996, and WTR 1998 references.",
+        },
+        {
+          title: "02. Ready-to-send formal English HR letters",
+          desc: "Generate Formal Grievances, unpaid wage claims, SSP1 notices, SAR requests, and settlement offers.",
+        },
+        {
+          title: "03. Payslip audits & full cancel control",
+          desc: "Audit workplace documents anytime and cancel or manage your plan in one click from Settings.",
+        },
       ],
+      signedInAs: "Signed in as",
+      cardTitle: "Choose a plan",
+      planName: "Ask Elon PRO",
+      pricePerMonth: "9.99 GBP / month",
+      launchNote:
+        "Launch offer: first month 4.99 GBP for the first 50 customers (code ASKELON50)",
+      dueTodayLabel: "Due today",
+      promoLabel: "Promo code",
+      promoPlaceholder: "e.g. ASKELON50",
+      applyBtn: "Apply",
+      removePromoAria: "Remove promo code",
+      promoApplied: (amt: string) => `First month ${amt}`,
       payBtn: "Pay",
-      payLoading: "Redirecting to payment…",
-      continueStripeBtn: "Open Stripe Checkout",
-      iframePopupHint:
-        "Stripe Checkout opened in a new browser tab. After paying, return here or click below to check status.",
-      iframeBlockedHint:
-        "Your browser blocked the new tab. Click below to open Stripe Checkout directly.",
+      payLoading: "Processing payment…",
+      loadingForm: "Preparing secure Stripe payment form…",
       renewalNote: "Renews automatically every month until you cancel",
       termsPrefix: "By subscribing you agree to the ",
       termsLink: "Terms & Conditions (English version applies)",
       signOutBtn: "Sign out",
-      signedInAs: "Signed in as",
+      securityFooter: "Secured by Stripe Payment Element (TEST mode) · Card data never touches Ask Elon",
       checkingTitle: "Checking payment…",
       checkingDesc:
         "Confirming your Ask Elon PRO subscription with Stripe. You will enter the app automatically in a moment.",
       timedOutTitle: "Payment confirmation is taking longer than expected",
       timedOutDesc:
-        "If your card was charged, tap Check again below. Otherwise, you can retry checkout.",
+        "If your card was charged, tap Check again below. Otherwise you can return to the payment form.",
       checkAgainBtn: "Check again",
       backToPlanBtn: "Back to plan",
       cancelledBanner:
-        "Payment was cancelled. Your card was not charged — you can subscribe whenever you are ready.",
-      testModeNotice: "Stripe TEST mode only — test cards only.",
-      notConfiguredNotice:
-        "Stripe TEST mode keys are not yet configured in the server environment.",
+        "Payment was not completed. Your card was not charged — you can try again below.",
+      retryInitBtn: "Retry loading form",
     },
     pl: {
-      screenTitle: "Wybierz plan",
-      screenSubtitle:
-        "Aktywuj subskrypcję Ask Elon PRO, aby odblokować czat i wszystkie narzędzia prawa pracy UK.",
-      planBadge: "ASK ELON PRO",
-      planTitle: "Subskrypcja Ask Elon PRO",
-      priceAndPromo:
-        "9,99 GBP / miesiąc. Oferta startowa: pierwszy miesiąc 4,99 GBP dla pierwszych 50 klientów (kod ASKELON50)",
-      promoHint:
-        "Wpisz kod ASKELON50 na stronie płatności Stripe, aby zapłacić 4,99 GBP za pierwszy miesiąc.",
-      features: [
-        "Nielimitowany czat AI z brytyjskiego prawa pracy (PL, EN, RO)",
-        "Gotowe oficjalne pisma po angielsku do HR (ACAS, ERA 1996, SSP, SAR)",
-        "Audyt payslipów, analiza dokumentów i teczka spraw pracowniczych",
-        "Anulowanie lub wznowienie w dowolnym momencie w panelu Stripe",
+      eyebrow: "Ask Elon PRO · Asystent Prawa Pracy w UK",
+      heroTitle: "Aktywuj Ask Elon PRO i odblokuj pełne wsparcie prawa pracy w UK.",
+      heroSubtitle:
+        "Opłać subskrypcję bezpiecznie bezpośrednio w aplikacji — bez przekierowań, z natychmiastowym dostępem do czatu AI i gotowych pism do HR.",
+      highlights: [
+        {
+          title: "01. Nielimitowany czat prawa pracy UK",
+          desc: "Rozmawiaj po polsku, angielsku lub rumuńsku z konkretnymi paragrafami ACAS, ERA 1996 i WTR 1998.",
+        },
+        {
+          title: "02. Gotowe oficjalne pisma po angielsku",
+          desc: "Generuj Formal Grievance, wezwania o zaległe wynagrodzenie, wnioski SSP1, SAR i propozycje ugody.",
+        },
+        {
+          title: "03. Audyt payslipów i pełna kontrola planu",
+          desc: "Analizuj dokumenty z pracy i anuluj lub zarządzaj subskrypcją jednym kliknięciem w Ustawieniach.",
+        },
       ],
+      signedInAs: "Zalogowano jako",
+      cardTitle: "Wybierz plan",
+      planName: "Ask Elon PRO",
+      pricePerMonth: "9,99 GBP / miesiąc",
+      launchNote:
+        "Oferta startowa: pierwszy miesiąc 4,99 GBP dla pierwszych 50 klientów (kod ASKELON50)",
+      dueTodayLabel: "Do zapłaty dziś",
+      promoLabel: "Kod promocyjny",
+      promoPlaceholder: "np. ASKELON50",
+      applyBtn: "Zastosuj",
+      removePromoAria: "Usuń kod promocyjny",
+      promoApplied: (amt: string) => `Pierwszy miesiąc ${amt}`,
       payBtn: "Zapłać",
-      payLoading: "Przekierowujemy do płatności…",
-      continueStripeBtn: "Otwórz płatność Stripe",
-      iframePopupHint:
-        "Stripe Checkout otworzył się w nowej karcie. Po opłaceniu wróć tutaj lub kliknij poniżej, aby sprawdzić status.",
-      iframeBlockedHint:
-        "Przeglądarka zablokowała nowe okno. Kliknij przycisk poniżej, aby otworzyć Stripe Checkout.",
+      payLoading: "Przetwarzamy płatność…",
+      loadingForm: "Ładowanie bezpiecznego formularza Stripe…",
       renewalNote: "Odnawia się automatycznie co miesiąc do momentu anulowania",
       termsPrefix: "Kontynuując, akceptujesz ",
       termsLink: "Regulamin (obowiązuje wyłącznie wersja angielska)",
       signOutBtn: "Wyloguj",
-      signedInAs: "Zalogowano jako",
+      securityFooter: "Płatność przez Stripe Payment Element (tryb TESTOWY) · Dane karty trafiają wyłącznie do Stripe",
       checkingTitle: "Sprawdzamy płatność…",
       checkingDesc:
         "Potwierdzamy Twoją subskrypcję Ask Elon PRO w Stripe. Za chwilę automatycznie wejdziesz do aplikacji.",
       timedOutTitle: "Potwierdzenie płatności trwa dłużej niż zwykle",
       timedOutDesc:
-        "Jeśli płatność przeszła pomyślnie, kliknij Sprawdź ponownie. W przeciwnym razie możesz wrócić do ekranu planu.",
+        "Jeśli płatność przeszła pomyślnie, kliknij Sprawdź ponownie. W przeciwnym razie wróć do formularza.",
       checkAgainBtn: "Sprawdź ponownie",
       backToPlanBtn: "Wróć do planu",
       cancelledBanner:
-        "Płatność została anulowana. Karta nie została obciążona — możesz spróbować ponownie w dowolnej chwili.",
-      testModeNotice: "Tryb TESTOWY Stripe — wyłącznie karty testowe.",
-      notConfiguredNotice:
-        "Klucze trybu testowego Stripe nie są jeszcze skonfigurowane w zmiennych serwera.",
+        "Płatność nie została dokończona. Karta nie została obciążona — możesz spróbować ponownie poniżej.",
+      retryInitBtn: "Spróbuj ponownie",
     },
     ro: {
-      screenTitle: "Alege planul",
-      screenSubtitle:
-        "Activează abonamentul Ask Elon PRO pentru a debloca chat-ul și toate instrumentele de dreptul muncii UK.",
-      planBadge: "ASK ELON PRO",
-      planTitle: "Abonament Ask Elon PRO",
-      priceAndPromo:
-        "9,99 GBP / lună. Ofertă de lansare: prima lună 4,99 GBP pentru primii 50 de clienți (cod ASKELON50)",
-      promoHint:
-        "Introdu codul ASKELON50 în pagina Stripe Checkout pentru prima lună la 4,99 GBP.",
-      features: [
-        "Chat AI nelimitat pentru dreptul muncii în UK (RO, EN, PL)",
-        "Scrisori oficiale în engleză către HR (ACAS, ERA 1996, SSP, SAR)",
-        "Audit payslip, analiză documente și gestionare cazuri",
-        "Anulare sau reluare oricând din portalul Stripe",
+      eyebrow: "Ask Elon PRO · Asistent Dreptul Muncii UK",
+      heroTitle: "Activează Ask Elon PRO pentru acces complet la drepturile tale în UK.",
+      heroSubtitle:
+        "Finalizează abonamentul în siguranță direct în aplicație — fără redirecționări, cu acces instant la chat AI și scrisori oficiale HR.",
+      highlights: [
+        {
+          title: "01. Chat AI nelimitat pentru munca în UK",
+          desc: "Primești ghidare în română, engleză sau polonă cu referințe exacte ACAS, ERA 1996 și WTR 1998.",
+        },
+        {
+          title: "02. Scrisori oficiale în engleză către HR",
+          desc: "Redactează Formal Grievance, cereri salariale, formulare SSP1, solicitări SAR și oferte de acord.",
+        },
+        {
+          title: "03. Audit payslip și control total al abonamentului",
+          desc: "Analizează documentele de muncă și anulează sau gestionează abonamentul oricând din Setări.",
+        },
       ],
+      signedInAs: "Conectat ca",
+      cardTitle: "Alege planul",
+      planName: "Ask Elon PRO",
+      pricePerMonth: "9,99 GBP / lună",
+      launchNote:
+        "Ofertă de lansare: prima lună 4,99 GBP pentru primii 50 de clienți (cod ASKELON50)",
+      dueTodayLabel: "De plată azi",
+      promoLabel: "Cod promoțional",
+      promoPlaceholder: "ex. ASKELON50",
+      applyBtn: "Aplică",
+      removePromoAria: "Elimină codul promoțional",
+      promoApplied: (amt: string) => `Prima lună ${amt}`,
       payBtn: "Plătește",
-      payLoading: "Redirecționăm către plată…",
-      continueStripeBtn: "Deschide Stripe Checkout",
-      iframePopupHint:
-        "Stripe Checkout s-a deschis într-o filă nouă. După plată, revino aici sau verifică statusul mai jos.",
-      iframeBlockedHint:
-        "Browserul a blocat fila nouă. Apasă mai jos pentru a deschide Stripe Checkout direct.",
+      payLoading: "Procesăm plata…",
+      loadingForm: "Se încarcă formularul securizat Stripe…",
       renewalNote: "Se reînnoiește automat în fiecare lună până la anulare",
       termsPrefix: "Prin abonare accepți ",
       termsLink: "Termenii și condițiile (se aplică doar versiunea în engleză)",
       signOutBtn: "Deconectare",
-      signedInAs: "Conectat ca",
+      securityFooter: "Securizat prin Stripe Payment Element (mod TEST) · Datele cardului merg exclusiv la Stripe",
       checkingTitle: "Verificăm plata…",
       checkingDesc:
         "Confirmăm abonamentul tău Ask Elon PRO cu Stripe. Vei intra automat în aplicație în câteva secunde.",
       timedOutTitle: "Confirmarea plății durează mai mult decât de obicei",
       timedOutDesc:
-        "Dacă plata a fost finalizată, apasă Verifică din nou. Altfel poți reveni la pagina planului.",
+        "Dacă plata a fost finalizată, apasă Verifică din nou. Altfel poți reveni la formularul de plată.",
       checkAgainBtn: "Verifică din nou",
       backToPlanBtn: "Înapoi la plan",
       cancelledBanner:
-        "Plata a fost anulată. Cardul tău nu a fost taxat — poți încerca din nou oricând.",
-      testModeNotice: "Exclusiv mod TEST Stripe — doar carduri de test.",
-      notConfiguredNotice:
-        "Cheile Stripe în mod TEST nu sunt încă configurate pe server.",
+        "Plata nu a fost finalizată. Cardul nu a fost taxat — poți încerca din nou mai jos.",
+      retryInitBtn: "Reîncarcă formularul",
     },
   }[activeLocale];
 
+  const activeError = configError || paymentError || subscriptionError;
+
   return (
-    <div className="min-h-screen bg-[#141B23] text-[#F1F5F9] flex flex-col font-sans">
-      {/* Top Bar */}
-      <header className="w-full max-w-2xl mx-auto px-4 pt-5 pb-2 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <AskElonShieldLogo className="w-9 h-9 shrink-0" isActive={true} />
-          <div className="min-w-0">
-            <p className="text-sm font-black tracking-tight text-[#F1F5F9] leading-none">
-              Ask Elon
-            </p>
-            <p className="text-[11px] font-semibold text-[#94A3B8] truncate mt-0.5">
-              {copy.signedInAs}: {firebaseUser?.email || firebaseUser?.displayName || "Account"}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          {/* Language switcher: EN (primary), PL, RO */}
-          <div className="inline-flex items-center rounded-xl bg-[#1E2732] border border-[#2C3847] p-0.5">
-            {(["en", "pl", "ro"] as Locale[]).map((code) => (
-              <button
-                key={code}
-                type="button"
-                onClick={() => setLocale(code)}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold uppercase transition-colors cursor-pointer ${
-                  activeLocale === code
-                    ? "bg-[#D97724] text-[#0B0F17]"
-                    : "text-[#94A3B8] hover:text-white"
-                }`}
-              >
-                {code}
-              </button>
-            ))}
+    <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#141B23] text-[#1E293B] dark:text-[#F1F5F9] flex flex-col font-sans selection:bg-[#0F766E] selection:text-white transition-colors duration-200">
+      {/* Minimal Top Bar — identical to AuthPage.tsx + Sign out */}
+      <header className="w-full border-b border-[#E2E8F0] dark:border-[#2C3847] bg-white/90 dark:bg-[#141B23]/90 backdrop-blur-md">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <AskElonShieldLogo className="w-8 h-8 shrink-0" />
+            <span className="logo-ask-elon text-lg whitespace-nowrap">
+              <span className="part-ask">ask</span>
+              <span className="part-elon">Elon</span>
+            </span>
           </div>
 
-          <button
-            type="button"
-            onClick={handleSignOut}
-            disabled={isSigningOut}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1E2732] hover:bg-[#2C3847] border border-[#2C3847] text-xs font-bold text-[#E2E8F0] transition-colors cursor-pointer disabled:opacity-60"
-          >
-            <LogOut className="w-3.5 h-3.5 text-[#F87171]" />
-            <span>{copy.signOutBtn}</span>
-          </button>
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            {/* Language Switcher */}
+            <div
+              role="group"
+              aria-label="Language"
+              className="flex items-center p-0.5 rounded-lg bg-[#F1F5F9] dark:bg-[#1E2732] border border-[#E2E8F0] dark:border-[#2C3847]"
+            >
+              {LOCALE_OPTIONS.map((opt) => {
+                const active = activeLocale === opt.code;
+                return (
+                  <button
+                    key={opt.code}
+                    type="button"
+                    onClick={() => {
+                      haptics.select();
+                      setLocale(opt.code);
+                    }}
+                    className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? "bg-white dark:bg-[#2DD4BF] text-[#0F766E] dark:text-[#141B23] shadow-2xs"
+                        : "text-[#64748B] dark:text-[#94A3B8] hover:text-[#1E293B] dark:hover:text-[#F1F5F9]"
+                    }`}
+                  >
+                    {opt.short}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Theme Toggle */}
+            <button
+              type="button"
+              onClick={() => {
+                haptics.select();
+                toggleThemeMode();
+              }}
+              aria-label="Toggle theme"
+              className="h-9 px-2.5 rounded-lg bg-[#F1F5F9] dark:bg-[#1E2732] hover:bg-[#E2E8F0] dark:hover:bg-[#263241] border border-[#E2E8F0] dark:border-[#2C3847] text-[#475569] dark:text-[#CBD5E1] flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+            >
+              {themeMode === "dark" ? (
+                <Sun className="w-4 h-4 text-[#D97724]" />
+              ) : (
+                <Moon className="w-4 h-4 text-[#0F766E]" />
+              )}
+            </button>
+
+            {/* Sign out */}
+            <button
+              type="button"
+              onClick={handleSignOut}
+              disabled={isSigningOut}
+              className="h-9 px-3 rounded-lg bg-[#F1F5F9] dark:bg-[#1E2732] hover:bg-[#E2E8F0] dark:hover:bg-[#263241] border border-[#E2E8F0] dark:border-[#2C3847] text-xs font-semibold text-[#475569] dark:text-[#CBD5E1] inline-flex items-center gap-1.5 transition-colors shrink-0 cursor-pointer disabled:opacity-60"
+            >
+              <LogOut className="w-3.5 h-3.5 text-red-600 dark:text-[#F87171]" />
+              <span className="hidden sm:inline">{copy.signOutBtn}</span>
+            </button>
+          </div>
         </div>
       </header>
 
-      {/* Main Centered Gate Content */}
-      <main className="flex-1 flex items-center justify-center px-4 py-6 sm:py-10">
-        <div className="w-full max-w-xl">
-          {paymentReturnState === "checking" ? (
-            <div className="rounded-3xl bg-[#1E2732] border border-[#2C3847] shadow-2xl p-7 sm:p-9 text-center space-y-5">
-              <div className="w-16 h-16 mx-auto rounded-2xl bg-[#0F766E]/20 border border-[#2DD4BF]/35 flex items-center justify-center">
-                <Loader2 className="w-8 h-8 text-[#2DD4BF] animate-spin" />
-              </div>
-
-              <div className="space-y-2">
-                <h1 className="text-2xl font-black text-white tracking-tight">
-                  {copy.checkingTitle}
-                </h1>
-                <p className="text-sm text-[#94A3B8] leading-relaxed max-w-md mx-auto">
-                  {copy.checkingDesc}
-                </p>
-              </div>
-
-              <div className="max-w-xs mx-auto space-y-2">
-                <div className="w-full h-2 rounded-full bg-[#141B23] overflow-hidden border border-[#2C3847]">
-                  <div
-                    className="h-full bg-gradient-to-r from-[#0F766E] via-[#2DD4BF] to-[#D97724] transition-all duration-500"
-                    style={{ width: `${Math.min(100, Math.max(12, Math.round((pollElapsedSec / 30) * 100)))}%` }}
-                  />
-                </div>
-                <p className="text-[11px] font-mono text-[#94A3B8] tabular-nums">
-                  {pollElapsedSec}s / 30s
-                </p>
-              </div>
+      {/* Main Content — exact AuthPage.tsx 12-col editorial grid */}
+      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-12 flex items-center">
+        {paymentReturnState === "checking" ? (
+          <div className="w-full max-w-md mx-auto rounded-2xl bg-white dark:bg-[#1E2732] border border-[#E2E8F0] dark:border-[#2C3847] p-6 sm:p-8 text-center space-y-5">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-[#0F766E]/10 dark:bg-[#2DD4BF]/15 border border-[#0F766E]/25 dark:border-[#2DD4BF]/35 flex items-center justify-center">
+              <Loader2 className="w-7 h-7 text-[#0F766E] dark:text-[#2DD4BF] animate-spin" />
             </div>
-          ) : paymentReturnState === "timed_out" ? (
-            <div className="rounded-3xl bg-[#1E2732] border border-[#2C3847] shadow-2xl p-7 sm:p-9 text-center space-y-5">
-              <div className="w-14 h-14 mx-auto rounded-2xl bg-[#D97724]/15 border border-[#D97724]/40 flex items-center justify-center">
-                <AlertTriangle className="w-7 h-7 text-[#FBBF24]" />
-              </div>
 
-              <div className="space-y-2">
-                <h1 className="text-xl font-black text-white">{copy.timedOutTitle}</h1>
-                <p className="text-sm text-[#94A3B8] leading-relaxed">{copy.timedOutDesc}</p>
-              </div>
-
-              <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={handleManualRetryStatus}
-                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#0F766E] hover:bg-[#0D9488] text-white text-sm font-extrabold transition-colors cursor-pointer"
-                >
-                  <RefreshCw className="w-4 h-4" />
-                  <span>{copy.checkAgainBtn}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPaymentReturnState("idle")}
-                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#141B23] hover:bg-[#2C3847] border border-[#2C3847] text-sm font-bold text-[#E2E8F0] transition-colors cursor-pointer"
-                >
-                  <span>{copy.backToPlanBtn}</span>
-                </button>
-              </div>
+            <div className="space-y-1.5">
+              <h1 className="text-xl font-extrabold text-[#0F172A] dark:text-[#F8FAFC] tracking-tight">
+                {copy.checkingTitle}
+              </h1>
+              <p className="text-sm text-[#64748B] dark:text-[#94A3B8] leading-relaxed">
+                {copy.checkingDesc}
+              </p>
             </div>
-          ) : (
-            <div className="space-y-4">
-              {/* Heading */}
-              <div className="text-center space-y-1.5">
-                <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white">
-                  {copy.screenTitle}
-                </h1>
-                <p className="text-sm text-[#94A3B8] max-w-md mx-auto">
-                  {copy.screenSubtitle}
-                </p>
-              </div>
 
-              {/* Cancelled Payment Banner (?platnosc=anulowano) */}
-              {paymentReturnState === "cancelled" && (
+            <div className="space-y-2">
+              <div className="w-full h-2 rounded-full bg-[#F1F5F9] dark:bg-[#141B23] overflow-hidden border border-[#E2E8F0] dark:border-[#2C3847]">
                 <div
-                  role="alert"
-                  className="rounded-2xl bg-[#D97724]/15 border border-[#D97724]/45 px-4 py-3 flex items-start gap-3 text-xs sm:text-sm text-[#FDE68A]"
-                >
-                  <AlertTriangle className="w-4 h-4 text-[#FBBF24] shrink-0 mt-0.5" />
-                  <span>{copy.cancelledBanner}</span>
-                </div>
-              )}
+                  className="h-full bg-[#0F766E] dark:bg-[#2DD4BF] transition-all duration-500"
+                  style={{
+                    width: `${Math.min(100, Math.max(12, Math.round((pollElapsedSec / 30) * 100)))}%`,
+                  }}
+                />
+              </div>
+              <p className="text-xs font-mono text-[#64748B] dark:text-[#94A3B8] tabular-nums">
+                {pollElapsedSec}s / 30s
+              </p>
+            </div>
+          </div>
+        ) : paymentReturnState === "timed_out" ? (
+          <div className="w-full max-w-md mx-auto rounded-2xl bg-white dark:bg-[#1E2732] border border-[#E2E8F0] dark:border-[#2C3847] p-6 sm:p-8 text-center space-y-5">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center">
+              <AlertTriangle className="w-7 h-7 text-amber-600 dark:text-amber-400" />
+            </div>
 
-              {/* Plan Card */}
-              <div className="rounded-3xl bg-[#1E2732] border border-[#2C3847] shadow-2xl overflow-hidden">
-                <div className="px-6 py-5 bg-gradient-to-r from-[#0F766E]/25 via-[#1E2732] to-[#D97724]/20 border-b border-[#2C3847]">
-                  <div className="flex items-center justify-between gap-2 mb-2">
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#D97724]/20 border border-[#D97724]/45 text-[11px] font-black tracking-wider text-[#FBBF24]">
-                      <Sparkles className="w-3.5 h-3.5" />
-                      {copy.planBadge}
-                    </span>
-                    <span className="text-xs font-mono font-bold text-[#2DD4BF]">
-                      £9.99 / mo
-                    </span>
+            <div className="space-y-1.5">
+              <h1 className="text-xl font-extrabold text-[#0F172A] dark:text-[#F8FAFC]">
+                {copy.timedOutTitle}
+              </h1>
+              <p className="text-sm text-[#64748B] dark:text-[#94A3B8] leading-relaxed">
+                {copy.timedOutDesc}
+              </p>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-1">
+              <button
+                type="button"
+                onClick={handleManualRetryStatus}
+                className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0D9488] dark:bg-[#2DD4BF] dark:hover:bg-[#14B8A6] text-white dark:text-[#141B23] text-sm font-extrabold transition-colors cursor-pointer"
+              >
+                <RefreshCw className="w-4 h-4" />
+                <span>{copy.checkAgainBtn}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPaymentReturnState("idle")}
+                className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#F8FAFC] dark:bg-[#141B23] hover:bg-[#E2E8F0] dark:hover:bg-[#263241] border border-[#E2E8F0] dark:border-[#2C3847] text-sm font-bold text-[#1E293B] dark:text-[#E2E8F0] transition-colors cursor-pointer"
+              >
+                <span>{copy.backToPlanBtn}</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
+            {/* Left Column: Editorial Brand & Plan Context (mirrors AuthPage.tsx) */}
+            <motion.section
+              initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
+              className="lg:col-span-6 space-y-6 order-2 lg:order-1 lg:pt-4"
+            >
+              <div className="flex items-center gap-4">
+                {!logoLoadFailed ? (
+                  <img
+                    src="/brand/logo-mark.png?v=2"
+                    alt="Ask Elon mascot"
+                    referrerPolicy="no-referrer"
+                    onError={() => setLogoLoadFailed(true)}
+                    className="w-16 h-16 sm:w-20 sm:h-20 object-contain shrink-0 select-none"
+                  />
+                ) : (
+                  <AskElonShieldLogo className="w-14 h-14 shrink-0" />
+                )}
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-[#64748B] dark:text-[#94A3B8] tracking-wide">
+                    {copy.eyebrow}
+                  </p>
+                  <p className="text-xs font-semibold text-[#0F766E] dark:text-[#2DD4BF] truncate mt-1">
+                    {copy.signedInAs}: {firebaseUser?.email || firebaseUser?.displayName || "Account"}
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <h1 className="text-2xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight text-[#0F172A] dark:text-[#F8FAFC] leading-[1.15] text-balance">
+                  {copy.heroTitle}
+                </h1>
+                <p className="text-sm sm:text-base text-[#475569] dark:text-[#94A3B8] leading-relaxed max-w-xl">
+                  {copy.heroSubtitle}
+                </p>
+              </div>
+
+              <div className="pt-2 border-t border-[#E2E8F0] dark:border-[#2C3847] space-y-4">
+                {copy.highlights.map((item) => (
+                  <div key={item.title} className="space-y-0.5">
+                    <h2 className="text-sm font-bold text-[#0F172A] dark:text-[#F1F5F9]">
+                      {item.title}
+                    </h2>
+                    <p className="text-xs sm:text-sm text-[#64748B] dark:text-[#94A3B8] leading-relaxed">
+                      {item.desc}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </motion.section>
+
+            {/* Right Column: Embedded Stripe Payment Element Card (mirrors AuthPage.tsx card) */}
+            <motion.section
+              initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.25, delay: 0.05, ease: [0.16, 1, 0.3, 1] }}
+              className="lg:col-span-6 w-full max-w-md mx-auto lg:ml-auto lg:mr-0 order-1 lg:order-2"
+            >
+              <div className="rounded-2xl bg-white dark:bg-[#1E2732] border border-[#E2E8F0] dark:border-[#2C3847] p-6 sm:p-8 space-y-5">
+                {/* Plan Header & Live Amount */}
+                <div className="space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-bold uppercase tracking-wider text-[#0F766E] dark:text-[#2DD4BF]">
+                        {copy.planName}
+                      </p>
+                      <h2 className="text-xl font-extrabold text-[#0F172A] dark:text-[#F8FAFC] tracking-tight mt-0.5">
+                        {copy.cardTitle}
+                      </h2>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <p className="text-[11px] font-semibold text-[#64748B] dark:text-[#94A3B8]">
+                        {copy.dueTodayLabel}
+                      </p>
+                      <p className="text-lg font-extrabold text-[#0F172A] dark:text-[#F8FAFC] tabular-nums">
+                        {formattedDueNow}
+                      </p>
+                    </div>
                   </div>
 
-                  <h2 className="text-lg sm:text-xl font-black text-white">
-                    {copy.planTitle}
-                  </h2>
-
-                  {/* Exact required price + launch promo line */}
-                  <p className="mt-2.5 text-sm font-bold text-[#F8FAFC] leading-relaxed">
-                    {copy.priceAndPromo}
-                  </p>
-
-                  <div className="mt-3 rounded-xl bg-[#141B23]/80 border border-[#D97724]/35 px-3.5 py-2.5 flex items-start gap-2.5">
-                    <Tag className="w-4 h-4 text-[#D97724] shrink-0 mt-0.5" />
-                    <p className="text-xs text-[#E2E8F0] leading-relaxed">
-                      {copy.promoHint}
+                  <div className="rounded-xl bg-[#F8FAFC] dark:bg-[#141B23] border border-[#E2E8F0] dark:border-[#2C3847] px-3.5 py-2.5 space-y-1">
+                    <p className="text-xs font-bold text-[#0F172A] dark:text-[#F1F5F9]">
+                      {copy.pricePerMonth}
+                    </p>
+                    <p className="text-xs text-[#64748B] dark:text-[#94A3B8] leading-snug">
+                      {copy.launchNote}
                     </p>
                   </div>
                 </div>
 
-                <div className="p-6 space-y-5">
-                  {/* Features */}
-                  <ul className="space-y-2.5">
-                    {copy.features.map((feat, idx) => (
-                      <li key={idx} className="flex items-start gap-2.5 text-sm text-[#E2E8F0]">
-                        <CheckCircle2 className="w-4 h-4 text-[#2DD4BF] shrink-0 mt-0.5" />
-                        <span>{feat}</span>
-                      </li>
-                    ))}
-                  </ul>
+                {/* Cancelled Notice */}
+                {paymentReturnState === "cancelled" && (
+                  <div
+                    role="alert"
+                    className="rounded-xl bg-amber-500/10 border border-amber-500/35 px-3.5 py-3 flex items-start gap-2.5 text-xs font-medium text-amber-800 dark:text-amber-200"
+                  >
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                    <span>{copy.cancelledBanner}</span>
+                  </div>
+                )}
 
-                  {/* Prominent Server / Checkout Error Alert */}
-                  {(checkoutError || (!stripeConfigured && !checkoutError) || subscriptionError) && (
-                    <div
-                      role="alert"
-                      className="rounded-2xl bg-red-500/15 border-2 border-red-500/60 px-4 py-3.5 text-sm font-bold text-red-100 flex items-start gap-3 shadow-lg"
+                {/* Promo Code Input (standard app text input — never a card field) */}
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="promo-code-input"
+                    className="block text-xs font-semibold text-[#475569] dark:text-[#CBD5E1]"
+                  >
+                    {copy.promoLabel}
+                  </label>
+                  <form onSubmit={handleApplyPromo} className="flex items-center gap-2">
+                    <div className="relative flex-1">
+                      <Tag className="w-4 h-4 text-[#64748B] dark:text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        id="promo-code-input"
+                        type="text"
+                        autoComplete="off"
+                        maxLength={64}
+                        value={promoInput}
+                        disabled={isCheckingPromo || isLoadingIntent || Boolean(configError)}
+                        onChange={(e) => {
+                          setPromoInput(e.target.value.toUpperCase());
+                          if (promoError) setPromoError(null);
+                        }}
+                        placeholder={copy.promoPlaceholder}
+                        className="w-full min-h-[44px] rounded-xl bg-[#F8FAFC] dark:bg-[#141B23] border border-[#E2E8F0] dark:border-[#2C3847] focus:border-[#0F766E] dark:focus:border-[#2DD4BF] pl-9 pr-3 py-2.5 text-sm text-[#1E293B] dark:text-[#F1F5F9] placeholder-[#94A3B8] focus:outline-none transition-colors disabled:opacity-60"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={
+                        isCheckingPromo ||
+                        isLoadingIntent ||
+                        !promoInput.trim() ||
+                        Boolean(configError)
+                      }
+                      className="min-h-[44px] px-4 rounded-xl bg-[#F1F5F9] dark:bg-[#141B23] hover:bg-[#E2E8F0] dark:hover:bg-[#263241] border border-[#E2E8F0] dark:border-[#2C3847] text-xs font-bold text-[#0F172A] dark:text-[#F1F5F9] transition-colors shrink-0 cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
                     >
-                      <AlertTriangle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
-                      <span className="leading-snug">
-                        {checkoutError || subscriptionError || copy.notConfiguredNotice}
+                      {isCheckingPromo ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <span>{copy.applyBtn}</span>
+                      )}
+                    </button>
+                  </form>
+
+                  {appliedPromoCode && (
+                    <div className="flex items-center justify-between gap-2 rounded-xl bg-[#0F766E]/10 dark:bg-[#2DD4BF]/15 border border-[#0F766E]/30 dark:border-[#2DD4BF]/35 px-3 py-2 text-xs font-semibold text-[#0F766E] dark:text-[#2DD4BF]">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Check className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {appliedPromoCode}:{" "}
+                          {copy.promoApplied(
+                            formatGbpAmount(appliedPromoAmount ?? amountDue, activeLocale)
+                          )}
+                        </span>
                       </span>
+                      <button
+                        type="button"
+                        onClick={handleRemovePromo}
+                        disabled={isLoadingIntent}
+                        aria-label={copy.removePromoAria}
+                        className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   )}
 
-                  {/* Primary Pay Button */}
-                  <div className="space-y-3 pt-1">
-                    <button
-                      type="button"
-                      onClick={handleStartCheckout}
-                      disabled={isStartingCheckout}
-                      className="w-full py-3.5 px-5 rounded-2xl bg-[#D97724] hover:bg-[#C2651A] text-white font-black text-base shadow-lg shadow-[#D97724]/25 flex items-center justify-center gap-2.5 transition-all cursor-pointer disabled:opacity-60"
+                  {promoError && (
+                    <p
+                      role="alert"
+                      className="text-xs font-medium text-red-700 dark:text-[#FCA5A5] flex items-center gap-1.5 pt-0.5"
                     >
-                      {isStartingCheckout ? (
-                        <>
-                          <Loader2 className="w-5 h-5 animate-spin" />
-                          <span>{copy.payLoading}</span>
-                        </>
-                      ) : (
-                        <>
-                          <CreditCard className="w-5 h-5" />
-                          <span>{copy.payBtn}</span>
-                        </>
-                      )}
-                    </button>
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 text-red-600 dark:text-[#F87171]" />
+                      <span>{promoError}</span>
+                    </p>
+                  )}
+                </div>
 
-                    {/* Direct link + status check when opened in a new tab or popup blocked inside preview iframe */}
-                    {manualStripeUrl && (
-                      <div className="rounded-2xl bg-[#0F766E]/20 border border-[#2DD4BF]/45 p-4 text-center space-y-3">
-                        <p className="text-xs sm:text-sm font-semibold text-[#E2E8F0]">
-                          {redirectMode === "blocked" ? copy.iframeBlockedHint : copy.iframePopupHint}
-                        </p>
-                        <div className="flex flex-wrap items-center justify-center gap-2.5">
-                          <a
-                            href={manualStripeUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0D9488] text-white text-xs font-extrabold transition-colors"
-                          >
-                            <ExternalLink className="w-4 h-4" />
-                            <span>{copy.continueStripeBtn}</span>
-                          </a>
-                          <button
-                            type="button"
-                            onClick={handleManualRetryStatus}
-                            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#141B23] hover:bg-[#2C3847] border border-[#2C3847] text-xs font-bold text-[#E2E8F0] transition-colors cursor-pointer"
-                          >
-                            <RefreshCw className="w-3.5 h-3.5 text-[#2DD4BF]" />
-                            <span>{copy.checkAgainBtn}</span>
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Exact required auto-renewal note & English-only Terms link */}
-                    <div className="space-y-1.5 text-center pt-1">
-                      <p className="text-xs font-semibold text-[#CBD5E1]">
-                        {copy.renewalNote}
-                      </p>
-                      <p className="text-xs text-[#94A3B8]">
-                        {copy.termsPrefix}
+                {/* Prominent Error Alert */}
+                {activeError && (
+                  <div
+                    role="alert"
+                    className="rounded-xl bg-red-500/10 border border-red-500/40 px-3.5 py-3 flex items-start gap-2.5 text-xs sm:text-sm font-semibold text-red-700 dark:text-[#FCA5A5]"
+                  >
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600 dark:text-[#F87171]" />
+                    <div className="space-y-2 flex-1">
+                      <p className="leading-snug">{activeError}</p>
+                      {!configError && !clientSecret && (
                         <button
                           type="button"
-                          onClick={onOpenEnglishTerms}
-                          className="text-[#2DD4BF] hover:text-[#5EEAD4] underline font-bold cursor-pointer"
+                          onClick={() => void initializeSubscriptionIntent(appliedPromoCode)}
+                          className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0F766E] dark:text-[#2DD4BF] hover:underline cursor-pointer"
                         >
-                          {copy.termsLink}
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>{copy.retryInitBtn}</span>
                         </button>
-                      </p>
+                      )}
                     </div>
                   </div>
+                )}
 
-                  {/* Secondary Actions: Refresh status + Sign out */}
-                  <div className="pt-3 border-t border-[#2C3847] flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="inline-flex items-center gap-1.5 text-[#94A3B8]">
-                      <ShieldCheck className="w-3.5 h-3.5 text-[#2DD4BF]" />
-                      <span>{copy.testModeNotice}</span>
-                    </span>
+                {/* Embedded Stripe Payment Element (iframe only — zero custom card inputs) */}
+                <div className="pt-1">
+                  {isLoadingStripe || (isLoadingIntent && !clientSecret) ? (
+                    <div className="rounded-xl bg-[#F8FAFC] dark:bg-[#141B23] border border-[#E2E8F0] dark:border-[#2C3847] px-4 py-8 flex flex-col items-center justify-center gap-2.5 text-center">
+                      <Loader2 className="w-5 h-5 text-[#0F766E] dark:text-[#2DD4BF] animate-spin" />
+                      <p className="text-xs font-medium text-[#64748B] dark:text-[#94A3B8]">
+                        {copy.loadingForm}
+                      </p>
+                    </div>
+                  ) : stripePromise && clientSecret && elementsOptions ? (
+                    <div className={isLoadingIntent ? "opacity-60 pointer-events-none transition-opacity" : ""}>
+                      <Elements
+                        key={clientSecret}
+                        stripe={stripePromise}
+                        options={elementsOptions}
+                      >
+                        <EmbeddedPaymentForm
+                          appearance={stripeAppearance}
+                          returnBaseUrl={appUrl}
+                          payLabel={copy.payBtn}
+                          processingLabel={copy.payLoading}
+                          amountLabel={formattedDueNow}
+                          disabledExternal={isLoadingIntent || isCheckingPromo}
+                          onPaymentConfirmed={handlePaymentConfirmed}
+                          onPaymentError={setPaymentError}
+                        />
+                      </Elements>
+                    </div>
+                  ) : null}
+                </div>
 
+                {/* Required Auto-Renewal Note & English-Only Terms Link */}
+                <div className="space-y-1.5 text-center">
+                  <p className="text-xs font-semibold text-[#475569] dark:text-[#CBD5E1]">
+                    {copy.renewalNote}
+                  </p>
+                  <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                    {copy.termsPrefix}
                     <button
                       type="button"
-                      onClick={handleSignOut}
-                      disabled={isSigningOut}
-                      className="inline-flex items-center gap-1.5 font-bold text-[#F87171] hover:text-red-300 cursor-pointer"
+                      onClick={onOpenEnglishTerms}
+                      className="font-bold text-[#0F766E] dark:text-[#2DD4BF] hover:underline cursor-pointer"
                     >
-                      <LogOut className="w-3.5 h-3.5" />
-                      <span>{copy.signOutBtn}</span>
+                      {copy.termsLink}
                     </button>
-                  </div>
+                  </p>
+                </div>
+
+                {/* Quiet Security Footer + Sign Out */}
+                <div className="pt-3 border-t border-[#E2E8F0] dark:border-[#2C3847] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5 shrink-0 text-[#0F766E] dark:text-[#2DD4BF]" />
+                    <span>{copy.securityFooter}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleSignOut}
+                    disabled={isSigningOut}
+                    className="inline-flex items-center gap-1 font-bold text-red-600 dark:text-[#F87171] hover:underline cursor-pointer"
+                  >
+                    <LogOut className="w-3 h-3" />
+                    <span>{copy.signOutBtn}</span>
+                  </button>
                 </div>
               </div>
-            </div>
-          )}
-        </div>
+            </motion.section>
+          </div>
+        )}
       </main>
     </div>
   );

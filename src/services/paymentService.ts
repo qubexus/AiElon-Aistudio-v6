@@ -9,6 +9,33 @@ export interface SubscriptionStatusResponse {
   stripeConfigured: boolean;
 }
 
+export interface StripePaymentConfigResponse {
+  publishableKey: string;
+  appUrl: string;
+}
+
+export interface PromoValidationResponse {
+  valid: boolean;
+  code?: string;
+  label?: string;
+  firstAmount?: number;
+  firstAmountMinor?: number;
+  baseAmount?: number;
+  currency?: string;
+  error?: string;
+}
+
+export interface EmbeddedSubscriptionResponse {
+  alreadyActive?: boolean;
+  clientSecret?: string;
+  subscriptionId?: string;
+  amountDue?: number;
+  amountDueMinor?: number;
+  baseAmount?: number;
+  currency?: string;
+  promoCode?: string | null;
+}
+
 export class PaymentRequiredError extends Error {
   status = 402;
   code = "PAYMENT_REQUIRED";
@@ -76,13 +103,100 @@ async function fetchWithFirebaseAuth(
   return response;
 }
 
+export async function fetchStripePaymentConfig(): Promise<StripePaymentConfigResponse> {
+  const response = await fetch("/api/payments/config", {
+    method: "GET",
+    credentials: "include",
+    cache: "no-store",
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data?.publishableKey || typeof data.publishableKey !== "string") {
+    throw new Error(
+      (typeof data?.error === "string" && data.error.trim()) ||
+        `Stripe payment configuration unavailable (HTTP ${response.status})`
+    );
+  }
+  return {
+    publishableKey: data.publishableKey,
+    appUrl: typeof data.appUrl === "string" ? data.appUrl : "",
+  };
+}
+
+export async function validatePromoCode(code: string): Promise<PromoValidationResponse> {
+  const response = await fetchWithFirebaseAuth("/api/payments/promo", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code: code.trim() }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    return {
+      valid: false,
+      error:
+        (typeof data?.error === "string" && data.error.trim()) ||
+        `Could not validate promo code (HTTP ${response.status})`,
+    };
+  }
+  return {
+    valid: Boolean(data.valid),
+    code: typeof data.code === "string" ? data.code : undefined,
+    label: typeof data.label === "string" ? data.label : undefined,
+    firstAmount: typeof data.firstAmount === "number" ? data.firstAmount : undefined,
+    firstAmountMinor: typeof data.firstAmountMinor === "number" ? data.firstAmountMinor : undefined,
+    baseAmount: typeof data.baseAmount === "number" ? data.baseAmount : undefined,
+    currency: typeof data.currency === "string" ? data.currency : "gbp",
+    error: typeof data.error === "string" ? data.error : undefined,
+  };
+}
+
+export async function createEmbeddedSubscription(
+  promoCode?: string
+): Promise<EmbeddedSubscriptionResponse> {
+  const payload = promoCode && promoCode.trim() ? { promoCode: promoCode.trim() } : {};
+  const response = await fetchWithFirebaseAuth("/api/payments/subscribe", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const message =
+      (typeof data?.error === "string" && data.error.trim()) ||
+      `Could not initialize subscription payment (HTTP ${response.status})`;
+    throw new Error(message);
+  }
+
+  if (data?.alreadyActive) {
+    return { alreadyActive: true };
+  }
+
+  if (!data?.clientSecret || typeof data.clientSecret !== "string") {
+    throw new Error("Server did not return a valid Stripe Payment Element client secret.");
+  }
+
+  return {
+    alreadyActive: false,
+    clientSecret: data.clientSecret,
+    subscriptionId: typeof data.subscriptionId === "string" ? data.subscriptionId : undefined,
+    amountDue: typeof data.amountDue === "number" ? data.amountDue : 9.99,
+    amountDueMinor: typeof data.amountDueMinor === "number" ? data.amountDueMinor : 999,
+    baseAmount: typeof data.baseAmount === "number" ? data.baseAmount : 9.99,
+    currency: typeof data.currency === "string" ? data.currency : "gbp",
+    promoCode: typeof data.promoCode === "string" ? data.promoCode : null,
+  };
+}
+
 export async function fetchSubscriptionStatus(options?: {
   sessionId?: string;
+  paymentIntentId?: string;
   reconcile?: boolean;
 }): Promise<SubscriptionStatusResponse> {
   const params = new URLSearchParams();
   if (options?.sessionId) {
     params.set("session_id", options.sessionId);
+  }
+  if (options?.paymentIntentId) {
+    params.set("payment_intent", options.paymentIntentId);
   }
   if (options?.reconcile) {
     params.set("reconcile", "1");
@@ -106,22 +220,6 @@ export async function fetchSubscriptionStatus(options?: {
   };
 }
 
-export async function createStripeCheckoutSession(): Promise<{ url: string }> {
-  const response = await fetchWithFirebaseAuth("/api/payments/checkout", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok || !data?.url || typeof data.url !== "string") {
-    const message =
-      (typeof data?.error === "string" && data.error.trim()) ||
-      `Could not start Stripe Checkout (HTTP ${response.status})`;
-    console.error("[Stripe Checkout] API error:", response.status, message, data);
-    throw new Error(message);
-  }
-  return { url: data.url };
-}
-
 export async function createBillingPortalSession(): Promise<{ url: string }> {
   const response = await fetchWithFirebaseAuth("/api/payments/portal", {
     method: "POST",
@@ -132,7 +230,7 @@ export async function createBillingPortalSession(): Promise<{ url: string }> {
     const message =
       (typeof data?.error === "string" && data.error.trim()) ||
       `Could not open Stripe Billing Portal (HTTP ${response.status})`;
-    console.error("[Stripe Portal] API error:", response.status, message, data);
+    console.error("[Stripe Portal] API error:", response.status, message);
     throw new Error(message);
   }
   return { url: data.url };
@@ -141,11 +239,7 @@ export async function createBillingPortalSession(): Promise<{ url: string }> {
 export type StripeRedirectResult = "top" | "popup" | "blocked";
 
 /**
- * Navigates to hosted Stripe Checkout / Billing Portal outside any preview iframe:
- * 1. If not in an iframe, uses window.location.assign(url).
- * 2. If inside an iframe (e.g. AI Studio preview), tries window.top.location.href = url first;
- *    if cross-origin blocks top navigation, opens in a new top-level tab via window.open.
- * Never sets iframe.location and never uses deprecated stripe.redirectToCheckout.
+ * Navigates to Stripe Billing Portal outside any preview iframe (used for managing active subscriptions).
  */
 export function navigateToStripeUrl(url: string): StripeRedirectResult {
   let inIframe = false;

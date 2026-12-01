@@ -65,6 +65,8 @@ import {
   ShieldCheck,
   UserPlus,
   LogOut,
+  Sun,
+  Moon,
 } from "lucide-react";
 
 type DrawerTabType = "menu" | "chat_history" | "notes" | "elon_letters";
@@ -110,6 +112,8 @@ export const MenuDrawer: React.FC = () => {
     user,
     locale,
     setLocale,
+    themeMode,
+    toggleThemeMode,
     setIsMessagesModalOpen,
     setIsPaywallModalOpen,
     setIsVoicePreferencesModalOpen,
@@ -1942,6 +1946,45 @@ export const MenuDrawer: React.FC = () => {
                     </p>
                     <p className="text-xs text-[#8EA4BA] truncate mt-0.5">
                       {user.email || (locale === "pl" ? "Utwórz lub zaktualizuj konto" : "Set email & accept Terms")}
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-[#8EA4BA] shrink-0" />
+              </button>
+
+              {/* Motyw jasny / ciemny (zawsze dostępny w szufladzie menu, m.in. gdy wąski nagłówek przenosi drugorzędne przyciski) */}
+              <button
+                type="button"
+                data-testid="drawer-btn-theme"
+                onClick={toggleThemeMode}
+                className="w-full flex items-center justify-between px-3.5 py-3 rounded-2xl text-left hover:bg-white/5 transition-all cursor-pointer"
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  {themeMode === "dark" ? (
+                    <Sun className="w-5 h-5 text-[#F59E42] shrink-0" />
+                  ) : (
+                    <Moon className="w-5 h-5 text-[#2DD4BF] shrink-0" />
+                  )}
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-white truncate">
+                      {themeMode === "dark"
+                        ? locale === "pl"
+                          ? "Motyw: Ciemny (przełącz na jasny)"
+                          : locale === "ro"
+                          ? "Temă: Întunecată (comută la luminos)"
+                          : "Theme: Dark (switch to Light)"
+                        : locale === "pl"
+                        ? "Motyw: Jasny (przełącz na ciemny)"
+                        : locale === "ro"
+                        ? "Temă: Luminoasă (comută la întunecat)"
+                        : "Theme: Light (switch to Dark)"}
+                    </p>
+                    <p className="text-xs text-[#8EA4BA] truncate mt-0.5">
+                      {locale === "pl"
+                        ? "Zmień wygląd interfejsu aplikacji"
+                        : locale === "ro"
+                        ? "Schimbă aspectul interfeței"
+                        : "Switch app appearance mode"}
                     </p>
                   </div>
                 </div>

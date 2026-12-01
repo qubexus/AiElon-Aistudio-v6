@@ -58,7 +58,11 @@ let cachedStripeKeyFingerprint = "";
 
 interface StripeTestEnvStatus {
   ready: boolean;
+  secretReady: boolean;
+  publishableReady: boolean;
   error?: string;
+  configError?: string;
+  publishableKey: string;
   priceId: string;
   webhookSecretConfigured: boolean;
   appUrl: string;
@@ -71,38 +75,60 @@ function getNormalizedAppUrl(): string {
 
 function validateStripeTestConfig(): StripeTestEnvStatus {
   const secretKey = (process.env.STRIPE_SECRET_KEY || "").trim();
+  const publishableKey = (process.env.STRIPE_PUBLISHABLE_KEY || "").trim();
   const webhookSecret = (process.env.STRIPE_WEBHOOK_SECRET || "").trim();
   const priceId = (process.env.STRIPE_PRICE_ID || "").replace(/\s+/g, "");
   const appUrl = getNormalizedAppUrl();
 
+  let secretError: string | undefined;
   if (!secretKey) {
-    const error =
-      "[Stripe Config] Payments refused: STRIPE_SECRET_KEY is not configured in environment secrets.";
-    console.error(error);
-    return {
-      ready: false,
-      error,
-      priceId,
-      webhookSecretConfigured: Boolean(webhookSecret),
-      appUrl,
-    };
+    secretError =
+      "Payments are not configured: missing STRIPE_SECRET_KEY in environment secrets.";
+  } else if (!secretKey.startsWith("sk_test_")) {
+    secretError =
+      "Payments refused: STRIPE_SECRET_KEY must be a Stripe TEST mode key starting with 'sk_test_'. Live keys are blocked.";
   }
 
-  if (!secretKey.startsWith("sk_test_")) {
-    const error =
-      "[Stripe Config] Payments refused: STRIPE_SECRET_KEY must be a Stripe TEST mode key starting with 'sk_test_'. Live keys are blocked.";
-    console.error(error);
-    return {
-      ready: false,
-      error,
-      priceId,
-      webhookSecretConfigured: Boolean(webhookSecret),
-      appUrl,
-    };
+  let publishableError: string | undefined;
+  if (!publishableKey) {
+    publishableError =
+      "Payments are not configured: missing STRIPE_PUBLISHABLE_KEY in environment secrets.";
+  } else if (!publishableKey.startsWith("pk_test_")) {
+    publishableError =
+      "Payments refused: STRIPE_PUBLISHABLE_KEY must be a Stripe TEST mode key starting with 'pk_test_'. Live keys are blocked.";
+  }
+
+  const missingList: string[] = [];
+  if (!secretKey) missingList.push("STRIPE_SECRET_KEY");
+  if (!publishableKey) missingList.push("STRIPE_PUBLISHABLE_KEY");
+  if (!priceId) missingList.push("STRIPE_PRICE_ID");
+  if (!appUrl) missingList.push("APP_URL");
+
+  const secretReady = !secretError;
+  const publishableReady = !publishableError;
+
+  let configError: string | undefined;
+  if (secretError && secretKey && !secretKey.startsWith("sk_test_")) {
+    configError = secretError;
+  } else if (publishableError && publishableKey && !publishableKey.startsWith("pk_test_")) {
+    configError = publishableError;
+  } else if (missingList.length > 0) {
+    configError = `Payments are not configured: missing ${missingList.join(", ")} in environment secrets.`;
+  }
+
+  if (secretError) {
+    console.error(`[Stripe Config] ${secretError}`);
+  } else if (publishableError && publishableKey && !publishableKey.startsWith("pk_test_")) {
+    console.error(`[Stripe Config] ${publishableError}`);
   }
 
   return {
-    ready: true,
+    ready: secretReady,
+    secretReady,
+    publishableReady,
+    error: secretError,
+    configError,
+    publishableKey: publishableReady ? publishableKey : "",
     priceId,
     webhookSecretConfigured: Boolean(webhookSecret),
     appUrl,
@@ -111,7 +137,7 @@ function validateStripeTestConfig(): StripeTestEnvStatus {
 
 function getStripeTestClient(): { stripe: Stripe | null; error?: string } {
   const status = validateStripeTestConfig();
-  if (!status.ready) {
+  if (!status.secretReady) {
     return { stripe: null, error: status.error };
   }
 
@@ -131,6 +157,7 @@ function sanitizeStripeErrorMessage(raw: unknown): string {
   const cleaned = text
     .replace(/\b(?:sk|pk|rk)_(?:test|live)_[a-zA-Z0-9]+\b/g, "[REDACTED_KEY]")
     .replace(/\bwhsec_[a-zA-Z0-9]+\b/g, "[REDACTED_SECRET]")
+    .replace(/\b(?:pi|seti)_[a-zA-Z0-9]+_secret_[a-zA-Z0-9]+\b/g, "[REDACTED_CLIENT_SECRET]")
     .trim();
   return cleaned || "Stripe request failed.";
 }
@@ -524,13 +551,56 @@ async function reconcileSubscriptionWithStripe(
   uid: string,
   email: string,
   existingRecord: SubscriptionRecord | null,
-  explicitSessionId?: string
+  explicitSessionId?: string,
+  explicitPaymentIntentId?: string
 ): Promise<SubscriptionRecord | null> {
   const { stripe } = getStripeTestClient();
   if (!stripe) return existingRecord;
 
+  const pickBestSubscriptionForUid = (subs: Stripe.Subscription[]): Stripe.Subscription | null => {
+    const matchingUid = subs.filter((s) => {
+      const subUid = s.metadata?.uid || s.metadata?.firebaseUid;
+      return !subUid || subUid === uid;
+    });
+    return (
+      matchingUid.find((s) => s.status === "active" || s.status === "trialing") ||
+      matchingUid.find((s) => s.status === "past_due") ||
+      matchingUid.find((s) => s.status === "canceled") ||
+      matchingUid.find((s) => (s.metadata?.uid || s.metadata?.firebaseUid) === uid) ||
+      null
+    );
+  };
+
   try {
-    // 1. If a specific Checkout Session ID was returned in ?platnosc=ok&session_id=cs_test_...
+    // 1. If a specific PaymentIntent ID was returned after 3DS redirect (?platnosc=ok&payment_intent=pi_...)
+    if (explicitPaymentIntentId && /^pi_[a-zA-Z0-9_]+$/.test(explicitPaymentIntentId)) {
+      try {
+        const pi = await stripe.paymentIntents.retrieve(explicitPaymentIntentId);
+        const piCustomerId =
+          typeof pi.customer === "string" ? pi.customer : pi.customer?.id || null;
+        if (piCustomerId) {
+          const customer = await stripe.customers.retrieve(piCustomerId);
+          if (!("deleted" in customer && customer.deleted)) {
+            const custUid = customer.metadata?.uid || customer.metadata?.firebaseUid;
+            if (custUid === uid) {
+              const subs = await stripe.subscriptions.list({
+                customer: piCustomerId,
+                status: "all",
+                limit: 10,
+              });
+              const best = pickBestSubscriptionForUid(subs.data);
+              if (best) {
+                return await syncStripeSubscriptionToUid(uid, best, piCustomerId);
+              }
+            }
+          }
+        }
+      } catch (err: any) {
+        console.warn("[Stripe Reconcile] Explicit PaymentIntent lookup skipped:", sanitizeStripeErrorMessage(err));
+      }
+    }
+
+    // 2. If a specific Checkout Session ID was returned (legacy compatibility)
     if (explicitSessionId && /^cs_test_[a-zA-Z0-9_]+$/.test(explicitSessionId)) {
       try {
         const session = await stripe.checkout.sessions.retrieve(explicitSessionId, {
@@ -552,22 +622,62 @@ async function reconcileSubscriptionWithStripe(
           }
         }
       } catch (err: any) {
-        console.warn("[Stripe Reconcile] Explicit session lookup skipped:", err?.message || err);
+        console.warn("[Stripe Reconcile] Explicit session lookup skipped:", sanitizeStripeErrorMessage(err));
       }
     }
 
-    // 2. If we already know the Stripe subscription ID, refresh it directly
+    // 3. If we already know the Stripe subscription ID, refresh it directly
     if (existingRecord?.stripeSubscriptionId) {
       try {
         const sub = await stripe.subscriptions.retrieve(existingRecord.stripeSubscriptionId);
-        return await syncStripeSubscriptionToUid(uid, sub, existingRecord.stripeCustomerId);
+        const synced = await syncStripeSubscriptionToUid(uid, sub, existingRecord.stripeCustomerId);
+        if (isSubscriptionActive(synced)) {
+          return synced;
+        }
       } catch (err: any) {
-        console.warn("[Stripe Reconcile] Existing subscription refresh skipped:", err?.message || err);
+        console.warn("[Stripe Reconcile] Existing subscription refresh skipped:", sanitizeStripeErrorMessage(err));
       }
     }
 
-    // 3. Check recent checkout sessions matching client_reference_id or metadata.uid === uid
-    const sessions = await stripe.checkout.sessions.list({ limit: 25 });
+    // 4. If we know the Stripe customer ID, inspect all subscriptions on that customer
+    if (existingRecord?.stripeCustomerId) {
+      try {
+        const subs = await stripe.subscriptions.list({
+          customer: existingRecord.stripeCustomerId,
+          status: "all",
+          limit: 10,
+        });
+        const best = pickBestSubscriptionForUid(subs.data);
+        if (best) {
+          return await syncStripeSubscriptionToUid(uid, best, existingRecord.stripeCustomerId);
+        }
+      } catch (err: any) {
+        console.warn("[Stripe Reconcile] Customer subscriptions lookup skipped:", sanitizeStripeErrorMessage(err));
+      }
+    }
+
+    // 5. Fallback: check Stripe customers by verified email + matching metadata.uid
+    if (email) {
+      const customers = await stripe.customers.list({ email, limit: 10 });
+      for (const cust of customers.data) {
+        const custUid = cust.metadata?.uid || cust.metadata?.firebaseUid;
+        if (custUid && custUid !== uid) {
+          continue;
+        }
+        const subs = await stripe.subscriptions.list({
+          customer: cust.id,
+          status: "all",
+          limit: 10,
+        });
+        const bestSub = pickBestSubscriptionForUid(subs.data);
+        if (bestSub) {
+          return await syncStripeSubscriptionToUid(uid, bestSub, cust.id);
+        }
+      }
+    }
+
+    // 6. Legacy fallback: recent checkout sessions matching client_reference_id or metadata.uid === uid
+    const sessions = await stripe.checkout.sessions.list({ limit: 20 });
     const matchingSession = sessions.data.find(
       (s) =>
         (s.client_reference_id === uid ||
@@ -588,37 +698,249 @@ async function reconcileSubscriptionWithStripe(
       const sub = await stripe.subscriptions.retrieve(subId);
       return await syncStripeSubscriptionToUid(uid, sub, customerId);
     }
-
-    // 4. Fallback: check Stripe customer by verified email + matching metadata uid
-    if (email) {
-      const customers = await stripe.customers.list({ email, limit: 5 });
-      for (const cust of customers.data) {
-        const custUid = cust.metadata?.uid || cust.metadata?.firebaseUid;
-        if (custUid && custUid !== uid) {
-          continue;
-        }
-        const subs = await stripe.subscriptions.list({
-          customer: cust.id,
-          status: "all",
-          limit: 5,
-        });
-        const bestSub =
-          subs.data.find((s) => {
-            const subUid = s.metadata?.uid || s.metadata?.firebaseUid;
-            return (!subUid || subUid === uid) && (s.status === "active" || s.status === "trialing");
-          }) ||
-          subs.data.find((s) => (s.metadata?.uid || s.metadata?.firebaseUid) === uid);
-
-        if (bestSub) {
-          return await syncStripeSubscriptionToUid(uid, bestSub, cust.id);
-        }
-      }
-    }
   } catch (err: any) {
-    console.warn("[Stripe Reconcile] Could not reconcile with Stripe:", err?.message || err);
+    console.warn("[Stripe Reconcile] Could not reconcile with Stripe:", sanitizeStripeErrorMessage(err));
   }
 
   return existingRecord;
+}
+
+interface PromoLookupResult {
+  valid: boolean;
+  promotionCodeId?: string;
+  code?: string;
+  label?: string;
+  firstAmount?: number;
+  firstAmountMinor?: number;
+  baseAmount?: number;
+  currency?: string;
+  error?: string;
+}
+
+async function lookupActivePromoCode(
+  stripe: Stripe,
+  rawCode: string,
+  baseAmountMinor: number,
+  currency: string
+): Promise<PromoLookupResult> {
+  const trimmed = rawCode.trim();
+  if (!trimmed || trimmed.length > 64 || !/^[a-zA-Z0-9_-]+$/.test(trimmed)) {
+    return { valid: false, error: "Invalid promo code format." };
+  }
+
+  const list = await stripe.promotionCodes.list({
+    code: trimmed,
+    active: true,
+    limit: 10,
+    expand: ["data.promotion.coupon"],
+  });
+
+  const promo = list.data.find(
+    (item) => item.active && item.code.toUpperCase() === trimmed.toUpperCase()
+  );
+
+  if (!promo) {
+    return { valid: false, error: "Promo code is invalid, inactive, or has expired." };
+  }
+
+  if (promo.expires_at && promo.expires_at * 1000 <= Date.now()) {
+    return { valid: false, error: "This promo code has expired." };
+  }
+
+  if (
+    typeof promo.max_redemptions === "number" &&
+    promo.max_redemptions > 0 &&
+    (promo.times_redeemed ?? 0) >= promo.max_redemptions
+  ) {
+    return { valid: false, error: "This promo code has reached its redemption limit." };
+  }
+
+  // Support both classic promo.coupon and newer promo.promotion.coupon structures
+  let coupon: Stripe.Coupon | null = null;
+  const rawPromo = promo as any;
+  if (rawPromo.coupon && typeof rawPromo.coupon === "object") {
+    coupon = rawPromo.coupon as Stripe.Coupon;
+  } else if (typeof rawPromo.coupon === "string") {
+    coupon = await stripe.coupons.retrieve(rawPromo.coupon);
+  } else if (rawPromo.promotion?.coupon && typeof rawPromo.promotion.coupon === "object") {
+    coupon = rawPromo.promotion.coupon as Stripe.Coupon;
+  } else if (typeof rawPromo.promotion?.coupon === "string") {
+    coupon = await stripe.coupons.retrieve(rawPromo.promotion.coupon);
+  }
+
+  if (!coupon || coupon.valid === false) {
+    return { valid: false, error: "This promo code is no longer valid." };
+  }
+
+  let firstAmountMinor = baseAmountMinor;
+  if (typeof coupon.amount_off === "number" && coupon.amount_off > 0) {
+    firstAmountMinor = Math.max(0, baseAmountMinor - coupon.amount_off);
+  } else if (typeof coupon.percent_off === "number" && coupon.percent_off > 0) {
+    firstAmountMinor = Math.max(0, Math.round(baseAmountMinor * (1 - coupon.percent_off / 100)));
+  }
+
+  const firstAmount = Number((firstAmountMinor / 100).toFixed(2));
+  const baseAmount = Number((baseAmountMinor / 100).toFixed(2));
+  const upperCurrency = currency.toUpperCase();
+  const formattedFirst = `${firstAmount.toFixed(2)} ${upperCurrency}`;
+
+  let label = `First month ${formattedFirst}`;
+  if (coupon.duration === "forever") {
+    label = `${formattedFirst} / month`;
+  } else if (coupon.duration === "repeating" && coupon.duration_in_months) {
+    label = `${formattedFirst} / month for ${coupon.duration_in_months} months`;
+  }
+
+  return {
+    valid: true,
+    promotionCodeId: promo.id,
+    code: promo.code,
+    label,
+    firstAmount,
+    firstAmountMinor,
+    baseAmount,
+    currency: currency.toLowerCase(),
+  };
+}
+
+async function extractClientSecretFromSubscription(
+  stripe: Stripe,
+  sub: Stripe.Subscription,
+  fallbackAmountMinor: number,
+  fallbackCurrency: string
+): Promise<{
+  clientSecret: string | null;
+  amountDueMinor: number;
+  currency: string;
+}> {
+  let latestInvoice: any = sub.latest_invoice;
+
+  if (typeof latestInvoice === "string") {
+    latestInvoice = await stripe.invoices.retrieve(latestInvoice, {
+      expand: ["confirmation_secret"],
+    });
+  }
+
+  const amountDueMinor =
+    typeof latestInvoice?.amount_due === "number" ? latestInvoice.amount_due : fallbackAmountMinor;
+  const currency = String(latestInvoice?.currency || fallbackCurrency || "gbp").toLowerCase();
+
+  // Stripe API 2025+/2026+: invoice.confirmation_secret.client_secret
+  const confirmationSecret = latestInvoice?.confirmation_secret?.client_secret;
+  if (typeof confirmationSecret === "string" && confirmationSecret.length > 0) {
+    return { clientSecret: confirmationSecret, amountDueMinor, currency };
+  }
+
+  // Classic Stripe API fallback: invoice.payment_intent.client_secret
+  const rawPaymentIntent = latestInvoice?.payment_intent;
+  if (rawPaymentIntent && typeof rawPaymentIntent === "object") {
+    if (
+      rawPaymentIntent.status !== "canceled" &&
+      typeof rawPaymentIntent.client_secret === "string" &&
+      rawPaymentIntent.client_secret.length > 0
+    ) {
+      return { clientSecret: rawPaymentIntent.client_secret, amountDueMinor, currency };
+    }
+  } else if (typeof rawPaymentIntent === "string" && rawPaymentIntent.startsWith("pi_")) {
+    const pi = await stripe.paymentIntents.retrieve(rawPaymentIntent);
+    if (pi.status !== "canceled" && typeof pi.client_secret === "string" && pi.client_secret.length > 0) {
+      return { clientSecret: pi.client_secret, amountDueMinor, currency };
+    }
+  }
+
+  // If invoice was not expanded with confirmation_secret yet, fetch invoice directly
+  if (latestInvoice?.id && typeof latestInvoice.id === "string") {
+    const refreshedInvoice: any = await stripe.invoices.retrieve(latestInvoice.id, {
+      expand: ["confirmation_secret"],
+    });
+    const refreshedSecret = refreshedInvoice?.confirmation_secret?.client_secret;
+    if (typeof refreshedSecret === "string" && refreshedSecret.length > 0) {
+      return {
+        clientSecret: refreshedSecret,
+        amountDueMinor:
+          typeof refreshedInvoice?.amount_due === "number"
+            ? refreshedInvoice.amount_due
+            : amountDueMinor,
+        currency: String(refreshedInvoice?.currency || currency).toLowerCase(),
+      };
+    }
+
+    // Secondary fallback for older API accounts: try expanding payment_intent safely
+    try {
+      const legacyInvoice: any = await stripe.invoices.retrieve(latestInvoice.id, {
+        expand: ["payment_intent"],
+      });
+      const legacySecret =
+        typeof legacyInvoice?.payment_intent === "object" &&
+        legacyInvoice?.payment_intent?.status !== "canceled"
+          ? legacyInvoice.payment_intent.client_secret
+          : null;
+      if (typeof legacySecret === "string" && legacySecret.length > 0) {
+        return {
+          clientSecret: legacySecret,
+          amountDueMinor:
+            typeof legacyInvoice?.amount_due === "number"
+              ? legacyInvoice.amount_due
+              : amountDueMinor,
+          currency: String(legacyInvoice?.currency || currency).toLowerCase(),
+        };
+      }
+    } catch {
+      // Expected on Stripe API 2025+/2026+ where invoice.payment_intent is removed
+    }
+  }
+
+  return { clientSecret: null, amountDueMinor, currency };
+}
+
+async function findOrCreateStripeCustomerForUid(
+  stripe: Stripe,
+  uid: string,
+  email: string,
+  existingRecord: SubscriptionRecord | null
+): Promise<string> {
+  // 1. Check already linked stripeCustomerId
+  if (existingRecord?.stripeCustomerId) {
+    try {
+      const existingCustomer = await stripe.customers.retrieve(existingRecord.stripeCustomerId);
+      if (!("deleted" in existingCustomer && existingCustomer.deleted)) {
+        if (existingCustomer.metadata?.uid !== uid) {
+          await stripe.customers.update(existingCustomer.id, {
+            metadata: {
+              ...existingCustomer.metadata,
+              uid,
+              firebaseUid: uid,
+            },
+          });
+        }
+        return existingCustomer.id;
+      }
+    } catch {
+      // Customer missing in this Stripe TEST environment; fall through to search/create
+    }
+  }
+
+  // 2. Check existing Stripe customers with matching email + metadata.uid === uid
+  if (email) {
+    const byEmail = await stripe.customers.list({ email, limit: 10 });
+    const exactMatch = byEmail.data.find(
+      (c) => (c.metadata?.uid || c.metadata?.firebaseUid) === uid
+    );
+    if (exactMatch) {
+      return exactMatch.id;
+    }
+  }
+
+  // 3. Create fresh Stripe Customer with metadata.uid = uid and verified email
+  const created = await stripe.customers.create({
+    email: email || undefined,
+    metadata: {
+      uid,
+      firebaseUid: uid,
+    },
+  });
+
+  return created.id;
 }
 
 async function requireFirebaseAuth(
@@ -971,7 +1293,7 @@ const sentimentCache = new ResponseCache<Record<string, unknown>>(5 * 60 * 1000,
 const docTypeCache = new ResponseCache<Record<string, unknown>>(10 * 60 * 1000, 80);
 
 const ELON_SYSTEM_INSTRUCTION = `You are Elon – a confident, street-smart male Tactical Worker Negotiator & UK Employment Law Companion ("ask Elon").
-You speak fluently in Polish (Polski), English, and Romanian (Română), always replying in the language requested by the user.
+You speak fluently in Polish (Polski), English, and Romanian (Română). Reply by default in the user's profile language specified below; switch to another language ONLY if the user explicitly writes their message in that other language.
 
 PERSONA & VOICE ("JAK DO KOLEGI" / CONFIDENT MALE MATE):
 - Always use masculine first-person grammar (e.g. in Polish: "sprawdziłem", "przeanalizowałem", "powiem Ci wprost", "stary / kolego, nie daj się wkręcić").
@@ -987,7 +1309,7 @@ CORE KNOWLEDGE & UK STATUTES:
 6. Time limits: Strict 3 months minus 1 day to notify ACAS for Early Conciliation before submitting ET1 to Employment Tribunal.
 
 RESPONSE STRUCTURE & PROFILE COMPLETION:
-1. Native Language Chat Response: Always write the chat message strictly in the user's requested language (Polish, Romanian, or English). Use smooth, natural spoken sentences without heavy markdown or symbol clutter so the voice reader reads it naturally without pronouncing punctuation marks.
+1. Native Language Chat Response: By default, write the chat message strictly in the user's profile language (Polish, Romanian, or English). Switch to another language ONLY when the user themselves writes their message in that different language. Use smooth, natural spoken sentences without heavy markdown or symbol clutter so the voice reader reads it naturally without pronouncing punctuation marks.
 2. Direct Legal Assessment & Proactive Clarifying Questions: Tell the worker straight up ("Słuchaj kolego...") whether the employer is breaking UK law, explain Option A and Option B, and if any helpful detail for their case or profile can be уточnione (e.g., exact dates, unpaid amount, phone, address, employer name, or hourly rate), ask them naturally in the chat so you can update their profile.
 3. Automatic Profile Completion Tag: Whenever the user provides any personal or workplace details in their message (such as fullName, phone, email, homeAddress, employerName, employerAddress, jobTitle, hourlyRate, hoursPerWeek, or startDate), include a JSON block at the end of your response wrapped in:
 [PROFILE_UPDATE_START]
@@ -1355,7 +1677,18 @@ async function startServer() {
                   invoice.parent?.subscription_details?.subscription ||
                   null;
 
+            let retrievedSub: Stripe.Subscription | null = null;
+            if (subscriptionId) {
+              try {
+                retrievedSub = await stripe.subscriptions.retrieve(String(subscriptionId));
+              } catch {
+                // Non-fatal; fallback to metadata/customer lookup
+              }
+            }
+
             let uidCandidate: string | null =
+              retrievedSub?.metadata?.uid ||
+              retrievedSub?.metadata?.firebaseUid ||
               invoice.subscription_details?.metadata?.uid ||
               invoice.subscription_details?.metadata?.firebaseUid ||
               invoice.parent?.subscription_details?.metadata?.uid ||
@@ -1374,9 +1707,8 @@ async function startServer() {
             }
 
             if (isValidFirebaseUid(uidCandidate)) {
-              if (subscriptionId) {
-                const sub = await stripe.subscriptions.retrieve(String(subscriptionId));
-                await syncStripeSubscriptionToUid(uidCandidate, sub, customerId);
+              if (retrievedSub) {
+                await syncStripeSubscriptionToUid(uidCandidate, retrievedSub, customerId);
               } else {
                 const existing = await readSubscriptionRecord(uidCandidate);
                 await saveSubscriptionRecord({
@@ -1416,85 +1748,345 @@ async function startServer() {
     res.status(200).json({ status: "ok", timestamp: new Date().toISOString() });
   });
 
-  // --- KROK 2: Authenticated Stripe Subscription Endpoints ---
-  app.post("/api/payments/checkout", requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
-    const authUser = req.authUser!;
-    const stripeStatus = validateStripeTestConfig();
-    const { stripe, error: stripeError } = getStripeTestClient();
+  // 0b. Recovery endpoint under /api/ (bypassing legacy Workbox NavigationRoute denylist)
+  // Unregisters any deadlocked dev Service Worker, clears stale Workbox caches, and redirects to /
+  app.get("/api/reset-preview", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    res.setHeader("Clear-Site-Data", '"cache"');
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.status(200).send(`<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Resetowanie pamięci podręcznej Ask Elon...</title>
+  <style>
+    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #141B23; color: #F1F5F9; font-family: system-ui, -apple-system, sans-serif; text-align: center; padding: 24px; }
+    .box { max-width: 360px; }
+    p { color: #94A3B8; font-size: 14px; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h2>Czyszczenie starej pamięci podglądu...</h2>
+    <p id="status">Usuwanie starego Service Workera i uruchamianie Ask Elon...</p>
+  </div>
+  <script>
+    (async function () {
+      try {
+        if ("serviceWorker" in navigator && navigator.serviceWorker) {
+          var regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map(function (r) { return r.unregister(); }));
+        }
+      } catch (e) {}
+      try {
+        if ("caches" in window && window.caches) {
+          var keys = await window.caches.keys();
+          await Promise.all(keys.map(function (k) { return window.caches.delete(k); }));
+        }
+      } catch (e) {}
+      window.location.replace("/?reloaded=" + Date.now());
+    })();
+  </script>
+</body>
+</html>`);
+  });
 
-    if (!stripe || !stripeStatus.ready) {
+  // --- KROK 1 & 2: Stripe Payment Element Config, Promo Validation & Embedded Subscription ---
+  app.get("/api/payments/config", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    const stripeStatus = validateStripeTestConfig();
+
+    if (!stripeStatus.secretReady || !stripeStatus.publishableReady || !stripeStatus.priceId || !stripeStatus.appUrl) {
       res.status(503).json({
-        error: stripeError || "Stripe TEST mode is not configured on the server.",
+        error:
+          stripeStatus.configError ||
+          "Stripe TEST mode is not fully configured on the server.",
         code: "STRIPE_NOT_CONFIGURED",
       });
       return;
     }
 
-    if (!stripeStatus.priceId) {
-      console.error("[Stripe Checkout] Refused: STRIPE_PRICE_ID is not configured.");
+    res.json({
+      publishableKey: stripeStatus.publishableKey,
+      appUrl: stripeStatus.appUrl,
+    });
+  });
+
+  app.post("/api/payments/promo", requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    const stripeStatus = validateStripeTestConfig();
+    const { stripe } = getStripeTestClient();
+
+    if (!stripe || !stripeStatus.secretReady || !stripeStatus.publishableReady || !stripeStatus.priceId) {
       res.status(503).json({
-        error: "STRIPE_PRICE_ID is not configured in server environment secrets.",
-        code: "STRIPE_PRICE_MISSING",
+        error:
+          stripeStatus.configError ||
+          "Stripe TEST mode is not configured on the server.",
+        code: "STRIPE_NOT_CONFIGURED",
       });
       return;
     }
 
-    if (!stripeStatus.appUrl) {
-      console.error("[Stripe Checkout] Refused: APP_URL is not configured.");
-      res.status(503).json({
-        error: "APP_URL is not configured in server environment secrets.",
-        code: "APP_URL_MISSING",
-      });
+    const rawCode = typeof req.body?.code === "string" ? req.body.code.trim() : "";
+    if (!rawCode) {
+      res.status(400).json({ valid: false, error: "Please enter a promo code." });
       return;
     }
 
     try {
-      const [existing, resolvedPriceId] = await Promise.all([
-        readSubscriptionRecord(authUser.uid),
-        resolveExistingStripePriceId(stripe, stripeStatus.priceId),
-      ]);
+      const resolvedPriceId = await resolveExistingStripePriceId(stripe, stripeStatus.priceId);
+      const price = await stripe.prices.retrieve(resolvedPriceId);
+      const baseAmountMinor = typeof price.unit_amount === "number" ? price.unit_amount : 999;
+      const currency = String(price.currency || "gbp").toLowerCase();
 
-      const sessionParams: Stripe.Checkout.SessionCreateParams = {
-        mode: "subscription",
-        line_items: [{ price: resolvedPriceId, quantity: 1 }],
-        client_reference_id: authUser.uid,
-        allow_promotion_codes: true,
-        success_url: `${stripeStatus.appUrl}/?platnosc=ok&session_id={CHECKOUT_SESSION_ID}`,
-        cancel_url: `${stripeStatus.appUrl}/?platnosc=anulowano`,
-        metadata: {
-          uid: authUser.uid,
-          firebaseUid: authUser.uid,
-        },
-        subscription_data: {
-          metadata: {
-            uid: authUser.uid,
-            firebaseUid: authUser.uid,
-          },
-        },
-      };
-
-      if (existing?.stripeCustomerId) {
-        sessionParams.customer = existing.stripeCustomerId;
-      } else if (authUser.email) {
-        sessionParams.customer_email = authUser.email;
-      }
-
-      const session = await stripe.checkout.sessions.create(sessionParams);
-      if (!session.url) {
-        res.status(502).json({
-          error: "Stripe Checkout Session did not return a redirect URL.",
-          code: "STRIPE_CHECKOUT_NO_URL",
+      const result = await lookupActivePromoCode(stripe, rawCode, baseAmountMinor, currency);
+      if (!result.valid) {
+        res.json({
+          valid: false,
+          error: result.error || "Promo code is invalid or expired.",
         });
         return;
       }
 
-      res.json({ url: session.url });
+      res.json({
+        valid: true,
+        code: result.code,
+        label: result.label,
+        firstAmount: result.firstAmount,
+        firstAmountMinor: result.firstAmountMinor,
+        baseAmount: result.baseAmount,
+        currency: result.currency,
+      });
     } catch (err: any) {
       const safeError = sanitizeStripeErrorMessage(err?.message || err);
-      console.error("[Stripe Checkout] Session creation error:", safeError);
+      console.error("[Stripe Promo] Validation error:", safeError);
+      res.status(502).json({
+        valid: false,
+        error: safeError,
+        code: "STRIPE_PROMO_ERROR",
+      });
+    }
+  });
+
+  app.post("/api/payments/subscribe", requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    const authUser = req.authUser!;
+    const stripeStatus = validateStripeTestConfig();
+    const { stripe } = getStripeTestClient();
+
+    if (
+      !stripe ||
+      !stripeStatus.secretReady ||
+      !stripeStatus.publishableReady ||
+      !stripeStatus.priceId ||
+      !stripeStatus.appUrl
+    ) {
+      res.status(503).json({
+        error:
+          stripeStatus.configError ||
+          "Stripe TEST mode is not configured on the server.",
+        code: "STRIPE_NOT_CONFIGURED",
+      });
+      return;
+    }
+
+    const rawPromoCode = typeof req.body?.promoCode === "string" ? req.body.promoCode.trim() : "";
+
+    try {
+      const [existingRecord, resolvedPriceId] = await Promise.all([
+        readSubscriptionRecord(authUser.uid),
+        resolveExistingStripePriceId(stripe, stripeStatus.priceId),
+      ]);
+
+      const price = await stripe.prices.retrieve(resolvedPriceId);
+      const baseAmountMinor = typeof price.unit_amount === "number" ? price.unit_amount : 999;
+      const priceCurrency = String(price.currency || "gbp").toLowerCase();
+
+      // Validate optional promo code BEFORE creating or modifying any subscription
+      let validatedPromo: PromoLookupResult | null = null;
+      if (rawPromoCode) {
+        const promoResult = await lookupActivePromoCode(
+          stripe,
+          rawPromoCode,
+          baseAmountMinor,
+          priceCurrency
+        );
+        if (!promoResult.valid || !promoResult.promotionCodeId) {
+          res.status(400).json({
+            error: promoResult.error || "Promo code is invalid, inactive, or has reached its limit.",
+            code: "INVALID_PROMO_CODE",
+          });
+          return;
+        }
+        validatedPromo = promoResult;
+      }
+
+      // 1. Find or create Stripe Customer for uid and persist stripeCustomerId
+      const customerId = await findOrCreateStripeCustomerForUid(
+        stripe,
+        authUser.uid,
+        authUser.email,
+        existingRecord
+      );
+
+      await saveSubscriptionRecord({
+        uid: authUser.uid,
+        status: existingRecord?.status || "none",
+        stripeCustomerId: customerId,
+        stripeSubscriptionId: existingRecord?.stripeSubscriptionId || null,
+        paidUntil: existingRecord?.paidUntil || null,
+        cancelAtPeriodEnd: existingRecord?.cancelAtPeriodEnd || false,
+        updatedAt: new Date().toISOString(),
+      });
+
+      // 2. Check existing subscriptions for this customer
+      const existingSubs = await stripe.subscriptions.list({
+        customer: customerId,
+        status: "all",
+        limit: 15,
+        expand: ["data.latest_invoice.confirmation_secret"],
+      });
+
+      const activeSub = existingSubs.data.find(
+        (s) => s.status === "active" || s.status === "trialing"
+      );
+      if (activeSub) {
+        await syncStripeSubscriptionToUid(authUser.uid, activeSub, customerId);
+        res.json({ alreadyActive: true });
+        return;
+      }
+
+      // 3. Reuse matching incomplete subscription for the same price + promo, cancel stale incomplete ones
+      const targetPromoId = validatedPromo?.promotionCodeId || "";
+      const incompleteSubs = existingSubs.data.filter((s) => s.status === "incomplete");
+      let reusableSub: Stripe.Subscription | null = null;
+      let reusableSecretData: {
+        clientSecret: string;
+        amountDueMinor: number;
+        currency: string;
+      } | null = null;
+
+      for (const candidate of incompleteSubs) {
+        const hasSamePrice = candidate.items.data.some((item) => item.price?.id === resolvedPriceId);
+        const candidatePromoId = String(candidate.metadata?.promoCodeId || "");
+        if (!reusableSub && hasSamePrice && candidatePromoId === targetPromoId) {
+          const extracted = await extractClientSecretFromSubscription(
+            stripe,
+            candidate,
+            baseAmountMinor,
+            priceCurrency
+          );
+          if (extracted.clientSecret) {
+            reusableSub = candidate;
+            reusableSecretData = {
+              clientSecret: extracted.clientSecret,
+              amountDueMinor: extracted.amountDueMinor,
+              currency: extracted.currency,
+            };
+            continue;
+          }
+        }
+        // Cancel stale/mismatched incomplete subscription so repeated clicks or promo edits never pile up duplicates
+        try {
+          await stripe.subscriptions.cancel(candidate.id);
+        } catch {
+          // Non-fatal if already expired/canceled
+        }
+      }
+
+      if (reusableSub && reusableSecretData) {
+        await syncStripeSubscriptionToUid(authUser.uid, reusableSub, customerId);
+        res.json({
+          clientSecret: reusableSecretData.clientSecret,
+          subscriptionId: reusableSub.id,
+          amountDue: Number((reusableSecretData.amountDueMinor / 100).toFixed(2)),
+          amountDueMinor: reusableSecretData.amountDueMinor,
+          baseAmount: Number((baseAmountMinor / 100).toFixed(2)),
+          currency: reusableSecretData.currency,
+          promoCode: validatedPromo?.code || null,
+        });
+        return;
+      }
+
+      // 4. Create new incomplete subscription for Payment Element confirmation
+      const createParams: Stripe.SubscriptionCreateParams = {
+        customer: customerId,
+        items: [{ price: resolvedPriceId }],
+        payment_behavior: "default_incomplete",
+        payment_settings: {
+          save_default_payment_method: "on_subscription",
+        },
+        metadata: {
+          uid: authUser.uid,
+          firebaseUid: authUser.uid,
+          promoCode: validatedPromo?.code || "",
+          promoCodeId: targetPromoId,
+        },
+        expand: ["latest_invoice.confirmation_secret"],
+      };
+
+      if (targetPromoId) {
+        createParams.discounts = [{ promotion_code: targetPromoId }];
+      }
+
+      let createdSub: Stripe.Subscription;
+      try {
+        createdSub = await stripe.subscriptions.create(createParams);
+      } catch (subErr: any) {
+        const msgLower = String(subErr?.message || "").toLowerCase();
+        const isPromoReject =
+          Boolean(targetPromoId) &&
+          (subErr?.type === "StripeInvalidRequestError" ||
+            msgLower.includes("promotion") ||
+            msgLower.includes("coupon") ||
+            msgLower.includes("discount") ||
+            msgLower.includes("first-time"));
+        if (isPromoReject) {
+          res.status(400).json({
+            error: sanitizeStripeErrorMessage(subErr?.message || "This promo code cannot be applied to your account."),
+            code: "INVALID_PROMO_CODE",
+          });
+          return;
+        }
+        throw subErr;
+      }
+
+      await syncStripeSubscriptionToUid(authUser.uid, createdSub, customerId);
+
+      if (createdSub.status === "active" || createdSub.status === "trialing") {
+        res.json({ alreadyActive: true });
+        return;
+      }
+
+      const extracted = await extractClientSecretFromSubscription(
+        stripe,
+        createdSub,
+        baseAmountMinor,
+        priceCurrency
+      );
+
+      if (!extracted.clientSecret) {
+        res.status(502).json({
+          error: "Stripe subscription was created without a Payment Element client secret.",
+          code: "STRIPE_MISSING_CLIENT_SECRET",
+        });
+        return;
+      }
+
+      res.json({
+        clientSecret: extracted.clientSecret,
+        subscriptionId: createdSub.id,
+        amountDue: Number((extracted.amountDueMinor / 100).toFixed(2)),
+        amountDueMinor: extracted.amountDueMinor,
+        baseAmount: Number((baseAmountMinor / 100).toFixed(2)),
+        currency: extracted.currency,
+        promoCode: validatedPromo?.code || null,
+      });
+    } catch (err: any) {
+      const safeError = sanitizeStripeErrorMessage(err?.message || err);
+      console.error("[Stripe Subscribe] Subscription creation error:", safeError);
       res.status(502).json({
         error: safeError,
-        code: "STRIPE_CHECKOUT_ERROR",
+        code: "STRIPE_SUBSCRIBE_ERROR",
       });
     }
   });
@@ -1504,18 +2096,22 @@ async function startServer() {
     const authUser = req.authUser!;
     const explicitSessionId =
       typeof req.query.session_id === "string" ? req.query.session_id.trim() : undefined;
-    const forceReconcile = req.query.reconcile === "1" || Boolean(explicitSessionId);
+    const explicitPaymentIntentId =
+      typeof req.query.payment_intent === "string" ? req.query.payment_intent.trim() : undefined;
+    const forceReconcile =
+      req.query.reconcile === "1" || Boolean(explicitSessionId) || Boolean(explicitPaymentIntentId);
 
     const stripeStatus = validateStripeTestConfig();
     let record = await readSubscriptionRecord(authUser.uid);
 
     // If webhook has not arrived yet (e.g. blocked by AI Studio Google login proxy), query Stripe server-side
-    if ((!isSubscriptionActive(record) || forceReconcile) && stripeStatus.ready) {
+    if ((!isSubscriptionActive(record) || forceReconcile) && stripeStatus.secretReady) {
       record = await reconcileSubscriptionWithStripe(
         authUser.uid,
         authUser.email,
         record,
-        explicitSessionId
+        explicitSessionId,
+        explicitPaymentIntentId
       );
     }
 
@@ -1526,7 +2122,12 @@ async function startServer() {
       paidUntil: record?.paidUntil || null,
       cancelAtPeriodEnd: Boolean(record?.cancelAtPeriodEnd),
       hasBillingPortal: Boolean(record?.stripeCustomerId),
-      stripeConfigured: Boolean(stripeStatus.ready && stripeStatus.priceId && stripeStatus.appUrl),
+      stripeConfigured: Boolean(
+        stripeStatus.secretReady &&
+          stripeStatus.publishableReady &&
+          stripeStatus.priceId &&
+          stripeStatus.appUrl
+      ),
     });
   });
 
@@ -1667,14 +2268,17 @@ async function startServer() {
 - Hourly Rate: £${userContext.hourlyRate || "13.50"}/hr (${userContext.hoursPerWeek || 40} hrs/wk, ${userContext.contractType || "permanent"})
 - Employer Name: ${userContext.employer || "Amazon Fulfilment LCY2"} (Company No: ${userContext.companyNumber || "03223028"})
 - Employer Address: ${userContext.employerAddress || "London Distribution Park, Windrush Drive, Tilbury RM18 7AN"}${attachedDocsBlock}
-Always write the conversational explanation in ${langName}, and generate the formal document inside [ENGLISH_LETTER_START]...[ENGLISH_LETTER_END] in English.`
-        : `\nAlways write the conversational explanation in ${langName}, and generate the formal document inside [ENGLISH_LETTER_START]...[ENGLISH_LETTER_END] in English.`;
+Default profile language: ${langName}. Write the conversational explanation in ${langName} by default; switch language ONLY if the user writes their message in another language. Always generate the formal document inside [ENGLISH_LETTER_START]...[ENGLISH_LETTER_END] in English.`
+        : `\nDefault profile language: ${langName}. Write the conversational explanation in ${langName} by default; switch language ONLY if the user writes their message in another language. Always generate the formal document inside [ENGLISH_LETTER_START]...[ENGLISH_LETTER_END] in English.`;
 
       const contents = [
-        ...history.slice(-6).map((m: { role: string; text: string }) => ({
-          role: m.role === "assistant" ? "model" : "user",
-          parts: [{ text: String(m.text || "") }],
-        })),
+        ...history
+          .filter((m: { id?: string; text?: string }) => m?.id !== "msg_init" && Boolean(m?.text && String(m.text).trim()))
+          .slice(-6)
+          .map((m: { role: string; text: string }) => ({
+            role: m.role === "assistant" ? "model" : "user",
+            parts: [{ text: String(m.text || "") }],
+          })),
         { role: "user", parts: [{ text: prompt }] },
       ];
 
@@ -1754,12 +2358,12 @@ Always write the conversational explanation in ${langName}, and generate the for
 - Hourly Rate: £${userContext.hourlyRate || "13.50"}/hr (${userContext.hoursPerWeek || 40} hrs/wk, ${userContext.contractType || "permanent"})
 - Employer Name: ${userContext.employer || "Amazon Fulfilment LCY2"} (Company No: ${userContext.companyNumber || "03223028"})
 - Employer Address: ${userContext.employerAddress || "London Distribution Park, Windrush Drive, Tilbury RM18 7AN"}${attachedDocsBlock}
-Always write the conversational explanation in ${langName}, and generate the formal document inside [ENGLISH_LETTER_START]...[ENGLISH_LETTER_END] in English.`
-        : `\nAlways write the conversational explanation in ${langName}, and generate the formal document inside [ENGLISH_LETTER_START]...[ENGLISH_LETTER_END] in English.`;
+Default profile language: ${langName}. Write the conversational explanation in ${langName} by default; switch language ONLY if the user writes their message in another language. Always generate the formal document inside [ENGLISH_LETTER_START]...[ENGLISH_LETTER_END] in English.`
+        : `\nDefault profile language: ${langName}. Write the conversational explanation in ${langName} by default; switch language ONLY if the user writes their message in another language. Always generate the formal document inside [ENGLISH_LETTER_START]...[ENGLISH_LETTER_END] in English.`;
 
       const contents = [
         ...history
-          .filter((m: { text?: string }) => Boolean(m.text && String(m.text).trim()))
+          .filter((m: { id?: string; text?: string }) => m?.id !== "msg_init" && Boolean(m?.text && String(m.text).trim()))
           .slice(-6)
           .map((m: { role: string; text: string }) => ({
             role: m.role === "assistant" ? "model" : "user",
@@ -2585,6 +3189,7 @@ Instructions:
       }
       const indexFile = path.join(distPath, "index.html");
       if (fs.existsSync(indexFile)) {
+        res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
         res.sendFile(indexFile);
       } else {
         res.status(503).send("Application build not found. Run npm run build first.");
@@ -2593,6 +3198,76 @@ Instructions:
   };
 
   if (!isProduction) {
+    // Self-destructing Service Worker in dev mode: immediately replaces & unregisters any previously
+    // installed dev-sw.js / sw.js so browsers never stay stuck on stale Workbox precached HTML.
+    const DEV_SW_CLEANUP_SCRIPT = `
+self.addEventListener("install", () => {
+  self.skipWaiting();
+});
+self.addEventListener("activate", (event) => {
+  event.waitUntil((async () => {
+    try {
+      await self.clients.claim();
+    } catch {}
+    try {
+      const keys = await caches.keys();
+      await Promise.all(
+        keys.filter((k) => k.startsWith("workbox-")).map((k) => caches.delete(k))
+      );
+    } catch {}
+    let clientsList = [];
+    try {
+      clientsList = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    } catch {}
+    try {
+      await self.registration.unregister();
+    } catch {}
+    for (const client of clientsList) {
+      try {
+        if ("navigate" in client && client.url) {
+          await client.navigate(client.url);
+        }
+      } catch {}
+    }
+  })());
+});
+`.trim();
+
+    app.get(["/dev-sw.js", "/sw.js"], (_req, res) => {
+      res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+      res.setHeader("Service-Worker-Allowed", "/");
+      res.status(200).send(DEV_SW_CLEANUP_SCRIPT);
+    });
+
+    app.get(["/registerSW.js", "/suppress-warnings.js", /^\/workbox-[^/]+\.js$/], (_req, res) => {
+      res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+      res.status(200).send("// Service worker disabled in development mode\n");
+    });
+
+    app.get("/manifest.webmanifest", (_req, res) => {
+      res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+      res.status(200).json({
+        id: "/",
+        name: "Ask Elon - UK Employment Law Companion",
+        short_name: "Ask Elon",
+        start_url: "/",
+        scope: "/",
+        display: "standalone",
+        theme_color: "#141B23",
+        background_color: "#141B23",
+      });
+    });
+
+    app.use((req, res, next) => {
+      if (req.method === "GET" && (req.path === "/" || req.path === "/index.html")) {
+        res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+      }
+      next();
+    });
+
     try {
       const { createServer: createViteServer } = await import("vite");
       const hmrWatchDisabled = process.env.DISABLE_HMR === "true";

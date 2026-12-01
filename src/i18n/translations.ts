@@ -678,6 +678,158 @@ export const translations: Record<string, Record<Locale, string>> = {
     pl: "Zamknij baner",
     ro: "Închide bannerul",
   },
+
+  // Email & Password Authentication
+  authOrDivider: {
+    pl: "lub",
+    en: "or",
+    ro: "sau",
+  },
+  authEmailLabel: {
+    pl: "E-mail",
+    en: "Email",
+    ro: "E-mail",
+  },
+  authEmailPlaceholder: {
+    pl: "twoj@email.com",
+    en: "you@example.com",
+    ro: "nume@exemplu.com",
+  },
+  authPasswordLabel: {
+    pl: "Hasło",
+    en: "Password",
+    ro: "Parolă",
+  },
+  authPasswordPlaceholder: {
+    pl: "Minimum 8 znaków",
+    en: "Minimum 8 characters",
+    ro: "Minim 8 caractere",
+  },
+  authConfirmPasswordLabel: {
+    pl: "Powtórz hasło",
+    en: "Confirm password",
+    ro: "Repetă parola",
+  },
+  authConfirmPasswordPlaceholder: {
+    pl: "Wpisz hasło ponownie",
+    en: "Re-enter your password",
+    ro: "Introdu parola din nou",
+  },
+  authEmailSignInBtn: {
+    pl: "Zaloguj się",
+    en: "Sign in",
+    ro: "Conectează-te",
+  },
+  authEmailSigningInLabel: {
+    pl: "Logowanie...",
+    en: "Signing in...",
+    ro: "Se conectează...",
+  },
+  authEmailRegisterBtn: {
+    pl: "Zarejestruj się",
+    en: "Register",
+    ro: "Înregistrează-te",
+  },
+  authEmailRegisteringLabel: {
+    pl: "Tworzenie konta...",
+    en: "Creating account...",
+    ro: "Se creează contul...",
+  },
+  authForgotPasswordLink: {
+    pl: "Nie pamiętasz hasła?",
+    en: "Forgot password?",
+    ro: "Ai uitat parola?",
+  },
+  authSendingResetLabel: {
+    pl: "Wysyłanie linku...",
+    en: "Sending reset link...",
+    ro: "Se trimite linkul...",
+  },
+  authPasswordResetSent: {
+    pl: "Wysłaliśmy link do zresetowania hasła na podany adres e-mail. Sprawdź skrzynkę (również folder Spam).",
+    en: "We sent a password reset link to your email address. Please check your inbox (and Spam folder).",
+    ro: "Am trimis un link de resetare a parolei la adresa ta de e-mail. Verifică inboxul (inclusiv folderul Spam).",
+  },
+  authEmailSignedInToast: {
+    pl: "Zalogowano pomyślnie.",
+    en: "Signed in successfully.",
+    ro: "Conectare reușită.",
+  },
+  authEmailRegisteredToast: {
+    pl: "Konto utworzone! Wysłaliśmy e-mail weryfikacyjny na Twój adres.",
+    en: "Account created! We sent a verification email to your address.",
+    ro: "Cont creat! Am trimis un e-mail de verificare la adresa ta.",
+  },
+  authShowPasswordAria: {
+    pl: "Pokaż hasło",
+    en: "Show password",
+    ro: "Arată parola",
+  },
+  authHidePasswordAria: {
+    pl: "Ukryj hasło",
+    en: "Hide password",
+    ro: "Ascunde parola",
+  },
+  authValidationInvalidEmail: {
+    pl: "Podaj poprawny adres e-mail",
+    en: "Please enter a valid email address",
+    ro: "Te rugăm să introduci o adresă de e-mail validă",
+  },
+  authValidationPasswordMin: {
+    pl: "Hasło musi mieć co najmniej 8 znaków",
+    en: "Password must be at least 8 characters",
+    ro: "Parola trebuie să aibă cel puțin 8 caractere",
+  },
+  authValidationPasswordMismatch: {
+    pl: "Hasła nie są identyczne",
+    en: "Passwords do not match",
+    ro: "Parolele nu coincid",
+  },
+  authValidationAcceptTerms: {
+    pl: "Zaakceptuj Regulamin i Politykę Prywatności, aby utworzyć konto.",
+    en: "Please accept the Terms and Privacy Notice to create your account.",
+    ro: "Acceptă Termenii și Politica de Confidențialitate pentru a crea contul.",
+  },
+  authErrOperationNotAllowed: {
+    pl: "Logowanie e-mailem jest chwilowo niedostępne. Użyj logowania przez Google.",
+    en: "Email sign-in is temporarily unavailable. Please use Google sign-in.",
+    ro: "Conectarea prin e-mail este momentan indisponibilă. Folosește conectarea cu Google.",
+  },
+  authErrEmailAlreadyInUse: {
+    pl: "Konto z tym adresem e-mail już istnieje. Zaloguj się lub zresetuj hasło.",
+    en: "An account with this email address already exists. Sign in or reset your password.",
+    ro: "Există deja un cont cu această adresă de e-mail. Conectează-te sau resetează parola.",
+  },
+  authErrInvalidCredentials: {
+    pl: "Błędny adres e-mail lub hasło.",
+    en: "Incorrect email address or password.",
+    ro: "Adresă de e-mail sau parolă incorectă.",
+  },
+  authErrWeakPassword: {
+    pl: "Hasło jest zbyt słabe. Użyj co najmniej 8 znaków.",
+    en: "Password is too weak. Please use at least 8 characters.",
+    ro: "Parola este prea slabă. Folosește cel puțin 8 caractere.",
+  },
+  authErrTooManyRequests: {
+    pl: "Zbyt wiele prób – spróbuj ponownie później.",
+    en: "Too many attempts – please try again later.",
+    ro: "Prea multe încercări – încearcă din nou mai târziu.",
+  },
+  authErrUserDisabled: {
+    pl: "To konto zostało zablokowane. Skontaktuj się z pomocą techniczną.",
+    en: "This account has been disabled. Please contact support.",
+    ro: "Acest cont a fost dezactivat. Contactează suportul.",
+  },
+  authErrNetwork: {
+    pl: "Brak połączenia z serwerem. Sprawdź internet i spróbuj ponownie.",
+    en: "Network error. Check your internet connection and try again.",
+    ro: "Eroare de rețea. Verifică conexiunea la internet și încearcă din nou.",
+  },
+  authErrGenericEmail: {
+    pl: "Nie udało się ukończyć operacji. Sprawdź dane i spróbuj ponownie.",
+    en: "Could not complete authentication. Please check your details and try again.",
+    ro: "Operațiunea nu a putut fi finalizată. Verifică datele și încearcă din nou.",
+  },
 };
 
 export function getTranslation(key: string, locale: Locale): string {

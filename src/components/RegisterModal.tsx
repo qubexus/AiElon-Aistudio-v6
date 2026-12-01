@@ -13,6 +13,7 @@ export const RegisterModal: React.FC = () => {
     updateUser,
     locale,
     showToast,
+    logoutAndClearDevice,
   } = useApp();
   const {
     firebaseUser,
@@ -306,6 +307,7 @@ export const RegisterModal: React.FC = () => {
               disabled={authLoading}
               onClick={async () => {
                 setIsRegisterModalOpen(false);
+                logoutAndClearDevice();
                 await signOutGoogle();
               }}
               className="py-2.5 px-3 rounded-xl bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-xs font-semibold text-red-600 dark:text-[#F87171] transition-colors cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"

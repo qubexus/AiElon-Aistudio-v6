@@ -98,7 +98,12 @@ export default defineConfig(({ command }) => {
           clientsClaim: true,
           skipWaiting: true,
           navigateFallback: "/index.html",
-          navigateFallbackDenylist: [/^\/api\//, /^\/@vite\//, /^\/__/],
+          navigateFallbackDenylist: [
+            /^\/api\//,
+            /^\/@vite\//,
+            /^\/__/,
+            /[?&]__(?:aistudio_auth_token|storage_access_granted|session_index)=/,
+          ],
           runtimeCaching: [
             {
               // Never cache health probes so offline/online detection remains accurate
@@ -183,9 +188,7 @@ export default defineConfig(({ command }) => {
           ],
         },
         devOptions: {
-          enabled: true,
-          type: "module",
-          navigateFallback: "index.html",
+          enabled: false,
         },
       }),
     ],

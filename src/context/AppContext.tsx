@@ -43,6 +43,7 @@ import {
 } from "../services/pwaOfflineCache";
 import { askElonAIStream } from "../services/geminiService";
 import { getTranslation } from "../i18n/translations";
+import { buildEmptyChatGreeting, isValidLocale } from "../utils/chatGreeting";
 import { analyzeAiResponseSentiment } from "../components/AskElonShieldLogo";
 import { useAuth } from "./AuthContext";
 import {
@@ -69,12 +70,12 @@ function safeSync(promise: Promise<unknown>): void {
   });
 }
 
-function buildGreetingMessage(loc: Locale, uid?: string | null): ChatMessage {
+function buildGreetingMessage(loc: Locale, uid?: string | null, fullName?: string | null): ChatMessage {
   return {
     id: "msg_init",
     userId: uid || undefined,
     role: "assistant",
-    text: getTranslation("elonGreeting", loc),
+    text: buildEmptyChatGreeting(loc, fullName),
     timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     createdAtMs: 0,
     status: "sent",
@@ -286,7 +287,7 @@ interface AppContextType {
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export function AppProvider({ children }: { children: ReactNode }) {
-  const { firebaseUser, accountDoc, authReady } = useAuth();
+  const { firebaseUser, accountDoc, accountDocSynced, authReady, updateAccountProfile } = useAuth();
   const currentUid = firebaseUser?.uid || null;
   const currentUidRef = useRef<string | null>(currentUid);
   currentUidRef.current = currentUid;
@@ -312,7 +313,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [transientRobotState, setTransientRobotState] = useState<RobotActivityState | null>(null);
   const [aiResponseSentiment, setAiResponseSentiment] = useState<"happy" | "concerned" | null>(null);
   const transientRobotTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [locale, setLocaleState] = useState<Locale>(storage.loadLocale);
+  const [locale, setLocaleState] = useState<Locale>(() => storage.loadLocale());
+  const localeRef = useRef<Locale>(locale);
+  localeRef.current = locale;
 
   // Clean empty initial workspace state — NEVER loads demo or previous user's data before UID is known
   const [user, setUserState] = useState<UserProfile>(() => storage.createEmptyUserProfile(""));
@@ -487,10 +490,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
 
     let cancelled = false;
-    const activeLocale = storage.loadLocale();
+    const initialLocale: Locale =
+      accountDoc?.uid === currentUid && isValidLocale(accountDoc.locale)
+        ? accountDoc.locale
+        : localeRef.current;
 
     // Immediately clear previous user's in-memory state before async load so nothing ever flashes
-    resetInMemoryWorkspaceState(currentUid, activeLocale);
+    resetInMemoryWorkspaceState(currentUid, initialLocale);
 
     // Enforce UID consistency in localStorage
     if (storage.getCurrentStoredUid() !== currentUid) {
@@ -527,7 +533,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const localLetters = storage.loadSentLetters(currentUid);
       const localMessages = storage.loadChatHistory(currentUid);
       const localSessions = storage.loadRecentUnsavedChats(currentUid);
-      const localDraft = storage.loadChatDraft(currentUid);
       const localLetterDraft = storage.loadLetterDraft(currentUid);
       const localBroadcasts = storage.loadBroadcastMessages(currentUid);
 
@@ -622,8 +627,41 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const ownedMessages = nextMessages.filter(
         (m) => m && m.id !== "msg_init" && m.userId === currentUid
       );
-      const ownedSessions = nextSessions.filter((s) => s && s.userId === currentUid);
+      let ownedSessions = nextSessions.filter((s) => s && s.userId === currentUid);
       const ownedBroadcasts = localBroadcasts.filter((b) => b && b.userId === currentUid);
+
+      // Preserve any legacy/prior conversation messages in History without auto-opening them
+      const priorUserMessages = ownedMessages.filter(
+        (m) => m.role === "user" && m.text.trim().length > 0
+      );
+      if (priorUserMessages.length > 0) {
+        const lastPriorUserMsg = priorUserMessages[priorUserMessages.length - 1];
+        const alreadyInHistory = ownedSessions.some((session) =>
+          session.messages.some(
+            (m) =>
+              m.id === lastPriorUserMsg.id ||
+              (m.role === "user" && m.text.trim() === lastPriorUserMsg.text.trim())
+          )
+        );
+        if (!alreadyInHistory) {
+          const legacySessionId = `legacy_${lastPriorUserMsg.createdAtMs || Date.now()}`;
+          ownedSessions = storage.upsertRecentUnsavedChat(
+            ownedSessions,
+            legacySessionId,
+            ownedMessages,
+            currentUid
+          );
+          const createdLegacySession = ownedSessions.find((s) => s.id === legacySessionId);
+          if (createdLegacySession) {
+            safeSync(upsertUserChatSession(currentUid, createdLegacySession));
+          }
+        }
+      }
+
+      const resolvedLocale: Locale =
+        accountDoc?.uid === currentUid && isValidLocale(accountDoc.locale)
+          ? accountDoc.locale
+          : localeRef.current;
 
       setUserState(nextProfile);
       setCasesState(ownedCases);
@@ -632,7 +670,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setSentLettersState(ownedLetters);
       setRecentUnsavedChatsState(ownedSessions);
       setBroadcastMessagesState(ownedBroadcasts);
-      setChatDraftState(localDraft);
+      // Always start a brand new empty chat on every login/registration (never auto-load old messages or drafts)
+      setChatDraftState("");
+      storage.saveChatDraft("", currentUid);
+      storage.saveChatHistory([], currentUid);
+      setActiveUnsavedChatId(`unsaved_${Date.now()}`);
+      isCurrentChatSavedAsCaseRef.current = false;
       setSavedLetterDraftState(localLetterDraft);
       setForumPostsState(storage.loadForumPosts(currentUid));
       setVoiceConfigState(storage.loadVoiceConfig(currentUid));
@@ -662,15 +705,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       } catch {}
 
-      const greeting = buildGreetingMessage(activeLocale, currentUid);
-      setChatMessagesState(ownedMessages.length > 0 ? [greeting, ...ownedMessages] : [greeting]);
+      const greeting = buildGreetingMessage(resolvedLocale, currentUid, nextProfile.fullName);
+      setChatMessagesState([greeting]);
       setLoadedForUid(currentUid);
 
-      // Warm the Workbox-aligned Cache Storage snapshot for instant offline Chat & Cases access
+      // Warm the Workbox-aligned Cache Storage snapshot with History (never stale active chat messages)
       void cacheCriticalWorkspaceSnapshot(currentUid, {
         profile: nextProfile,
         cases: ownedCases,
-        chatMessages: ownedMessages,
+        chatMessages: [],
         recentUnsavedChats: ownedSessions,
       });
     };
@@ -792,12 +835,39 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [triggerRobotReaction]
   );
 
-  const setLocale = (l: Locale) => {
-    setLocaleState(l);
-    storage.saveLocale(l);
+  // Single source of truth for UI & chat language when authenticated: users/{uid}.locale
+  useEffect(() => {
+    if (!currentUid || !accountDocSynced) return;
+    if (accountDoc?.uid !== currentUid || !isValidLocale(accountDoc.locale)) return;
+
+    const profileLocale = accountDoc.locale;
+    setLocaleState((prev) => (prev === profileLocale ? prev : profileLocale));
+    storage.saveLocale(profileLocale, currentUid);
     setChatMessagesState((prev) => {
       if (prev.length === 1 && prev[0]?.id === "msg_init") {
-        return [{ ...prev[0], text: getTranslation("elonGreeting", l) }];
+        const updatedText = buildEmptyChatGreeting(
+          profileLocale,
+          accountDoc.displayName || user.fullName
+        );
+        if (prev[0].text === updatedText) return prev;
+        return [{ ...prev[0], text: updatedText }];
+      }
+      return prev;
+    });
+  }, [currentUid, accountDocSynced, accountDoc?.uid, accountDoc?.locale, accountDoc?.displayName, user.fullName]);
+
+  const setLocale = (l: Locale) => {
+    const uid = currentUidRef.current;
+    setLocaleState(l);
+    if (uid) {
+      storage.saveLocale(l, uid);
+      safeSync(updateAccountProfile({ locale: l }));
+    } else {
+      storage.saveLocale(l);
+    }
+    setChatMessagesState((prev) => {
+      if (prev.length === 1 && prev[0]?.id === "msg_init") {
+        return [{ ...prev[0], text: buildEmptyChatGreeting(l, user.fullName) }];
       }
       return prev;
     });
@@ -2067,9 +2137,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }));
 
     try {
+      const conversationHistoryForAI = newMessages.filter((m) => m.id !== "msg_init");
       const reply = await askElonAIStream(
         userMsg.text,
-        newMessages,
+        conversationHistoryForAI,
         locale,
         {
           name: user.fullName,
@@ -2324,7 +2395,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setActiveUnsavedChatId(nextSessionId);
     isCurrentChatSavedAsCaseRef.current = false;
 
-    const freshWelcomeMsg: ChatMessage[] = [buildGreetingMessage(locale, uid)];
+    const freshWelcomeMsg: ChatMessage[] = [buildGreetingMessage(locale, uid, user.fullName)];
     setChatMessagesState(freshWelcomeMsg);
     if (uid) {
       storage.saveChatHistory([], uid);
@@ -2341,7 +2412,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const remaining = prev.filter((m) => m.id !== msgId);
       const hasNonInitMessages = remaining.some((m) => m.id !== "msg_init");
       if (!hasNonInitMessages || remaining.length === 0) {
-        const freshWelcomeMsg: ChatMessage[] = [buildGreetingMessage(locale, uid)];
+        const freshWelcomeMsg: ChatMessage[] = [buildGreetingMessage(locale, uid, user.fullName)];
         if (uid) {
           storage.saveChatHistory([], uid);
           safeSync(deleteUserChatMessageFromFirestore(uid, msgId));
@@ -2648,7 +2719,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const nextSessionId = `unsaved_${Date.now()}`;
       setActiveUnsavedChatId(nextSessionId);
       isCurrentChatSavedAsCaseRef.current = false;
-      const freshWelcomeMsg: ChatMessage[] = [buildGreetingMessage(locale, uid)];
+      const freshWelcomeMsg: ChatMessage[] = [buildGreetingMessage(locale, uid, user.fullName)];
       setChatMessagesState(freshWelcomeMsg);
       if (uid) {
         storage.saveChatHistory([], uid);

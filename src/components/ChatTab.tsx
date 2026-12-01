@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion, type Variants } from "framer-motion";
 import { useApp } from "../context/AppContext";
+import { buildEmptyChatGreeting } from "../utils/chatGreeting";
 import {
   Locale,
   ConversationLegalSummary,
@@ -108,125 +109,6 @@ const CHAT_SESSION_TAG_LIST: ChatSessionTag[] = [
   "Settlement",
   "GDPR",
 ];
-
-type GreetingLang = "pl" | "en" | "ro";
-
-interface GreetingVariantPair {
-  withName: string;
-  withoutName: string;
-}
-
-const EMPTY_CHAT_GREETINGS: Record<GreetingLang, readonly GreetingVariantPair[]> = {
-  pl: [
-    {
-      withName: "Cześć {name}! Stoję po Twojej stronie w każdej sprawie z prawa pracy — od samych podstaw.",
-      withoutName: "Cześć! Stoję po Twojej stronie w każdej sprawie z prawa pracy — od samych podstaw.",
-    },
-    {
-      withName: "Witaj, {name}. Jestem tu dla Ciebie, pracownika: prawo pracy w UK przejdziemy razem krok po kroku, od podstaw.",
-      withoutName: "Witaj. Jestem tu dla Ciebie, pracownika: prawo pracy w UK przejdziemy razem krok po kroku, od podstaw.",
-    },
-    {
-      withName: "Dzień dobry, {name}! W sprawach pracowniczych gram w Twojej drużynie — zaczniemy od podstaw i dojdziemy do konkretów.",
-      withoutName: "Dzień dobry! W sprawach pracowniczych gram w Twojej drużynie — zaczniemy od podstaw i dojdziemy do konkretów.",
-    },
-    {
-      withName: "Hej {name}, dobrze Cię widzieć. Pilnuję Twoich praw w pracy i tłumaczę je od podstaw, bez prawniczego żargonu.",
-      withoutName: "Hej, dobrze Cię widzieć. Pilnuję Twoich praw w pracy i tłumaczę je od podstaw, bez prawniczego żargonu.",
-    },
-    {
-      withName: "{name}, cześć! Jestem po stronie pracownika — w prawie pracy pomogę Ci od pierwszego kroku.",
-      withoutName: "Cześć! Jestem po stronie pracownika — w prawie pracy pomogę Ci od pierwszego kroku.",
-    },
-    {
-      withName: "Dobrze, że jesteś, {name}. Twoje prawa w pracy to moja działka: wyjaśnię wszystko od podstaw i będę po Twojej stronie.",
-      withoutName: "Dobrze, że jesteś. Twoje prawa w pracy to moja działka: wyjaśnię wszystko od podstaw i będę po Twojej stronie.",
-    },
-    {
-      withName: "Miło Cię widzieć, {name}. Gdy chodzi o prawo pracy, stoję murem za pracownikiem — i zaczynam od podstaw.",
-      withoutName: "Miło Cię widzieć. Gdy chodzi o prawo pracy, stoję murem za pracownikiem — i zaczynam od podstaw.",
-    },
-    {
-      withName: "Hej {name}! Jestem Elon, Twój człowiek od praw pracowniczych — od podstaw, zawsze po Twojej stronie.",
-      withoutName: "Hej! Jestem Elon, Twój człowiek od praw pracowniczych — od podstaw, zawsze po Twojej stronie.",
-    },
-  ],
-  en: [
-    {
-      withName: "Hi {name}! I'm on your side in every employment-law matter — starting from the basics.",
-      withoutName: "Hi! I'm on your side in every employment-law matter — starting from the basics.",
-    },
-    {
-      withName: "Welcome, {name}. I'm here for you as a worker: we'll go through UK employment law together, step by step, from the ground up.",
-      withoutName: "Welcome. I'm here for you as a worker: we'll go through UK employment law together, step by step, from the ground up.",
-    },
-    {
-      withName: "Hello {name}! On workplace rights I play on your team — we start with the basics and work up to the specifics.",
-      withoutName: "Hello! On workplace rights I play on your team — we start with the basics and work up to the specifics.",
-    },
-    {
-      withName: "Hey {name}, good to see you. I look after your rights at work and explain them from the basics, without legal jargon.",
-      withoutName: "Hey, good to see you. I look after your rights at work and explain them from the basics, without legal jargon.",
-    },
-    {
-      withName: "{name}, hi there! I'm on the worker's side — with employment law, I'll help you from the very first step.",
-      withoutName: "Hi there! I'm on the worker's side — with employment law, I'll help you from the very first step.",
-    },
-    {
-      withName: "Glad you're here, {name}. Your rights at work are my job: I'll explain everything from the basics and stay on your side.",
-      withoutName: "Glad you're here. Your rights at work are my job: I'll explain everything from the basics and stay on your side.",
-    },
-    {
-      withName: "Nice to see you, {name}. When it comes to employment law, I stand firmly behind the worker — and I start with the basics.",
-      withoutName: "Nice to see you. When it comes to employment law, I stand firmly behind the worker — and I start with the basics.",
-    },
-    {
-      withName: "Hey {name}! I'm Elon, your go-to for workers' rights — from the basics, always on your side.",
-      withoutName: "Hey! I'm Elon, your go-to for workers' rights — from the basics, always on your side.",
-    },
-  ],
-  ro: [
-    {
-      withName: "Salut, {name}! Sunt de partea ta în orice problemă de dreptul muncii — începând cu elementele de bază.",
-      withoutName: "Salut! Sunt de partea ta în orice problemă de dreptul muncii — începând cu elementele de bază.",
-    },
-    {
-      withName: "Bine ai venit, {name}. Sunt aici pentru tine, ca angajat: parcurgem împreună dreptul muncii din UK, pas cu pas, de la zero.",
-      withoutName: "Bine ai venit. Sunt aici pentru tine, ca angajat: parcurgem împreună dreptul muncii din UK, pas cu pas, de la zero.",
-    },
-    {
-      withName: "Bună ziua, {name}! În problemele de la muncă joc în echipa ta — pornim de la bază și ajungem la concret.",
-      withoutName: "Bună ziua! În problemele de la muncă joc în echipa ta — pornim de la bază și ajungem la concret.",
-    },
-    {
-      withName: "Hei {name}, mă bucur să te văd. Îți apăr drepturile la muncă și ți le explic de la bază, fără jargon juridic.",
-      withoutName: "Hei, mă bucur să te văd. Îți apăr drepturile la muncă și ți le explic de la bază, fără jargon juridic.",
-    },
-    {
-      withName: "{name}, salut! Sunt de partea angajatului — în dreptul muncii te ajut de la primul pas.",
-      withoutName: "Salut! Sunt de partea angajatului — în dreptul muncii te ajut de la primul pas.",
-    },
-    {
-      withName: "Mă bucur că ești aici, {name}. Drepturile tale la muncă sunt treaba mea: îți explic totul de la bază și rămân de partea ta.",
-      withoutName: "Mă bucur că ești aici. Drepturile tale la muncă sunt treaba mea: îți explic totul de la bază și rămân de partea ta.",
-    },
-    {
-      withName: "Ce bine să te văd, {name}. Când e vorba de dreptul muncii, stau ferm alături de angajat — și încep cu elementele de bază.",
-      withoutName: "Ce bine să te văd. Când e vorba de dreptul muncii, stau ferm alături de angajat — și încep cu elementele de bază.",
-    },
-    {
-      withName: "Hei {name}! Sunt Elon, omul tău pentru drepturile angajaților — de la bază, mereu de partea ta.",
-      withoutName: "Hei! Sunt Elon, omul tău pentru drepturile angajaților — de la bază, mereu de partea ta.",
-    },
-  ],
-};
-
-function rollRandomEmptyChatGreeting(): { lang: GreetingLang; variant: number } {
-  const langs: GreetingLang[] = ["pl", "en", "ro"];
-  const lang = langs[Math.floor(Math.random() * langs.length)];
-  const variant = Math.floor(Math.random() * 8);
-  return { lang, variant };
-}
 
 interface LocalTypingSuggestionRule {
   keywords: RegExp[];
@@ -1063,14 +945,20 @@ export const ChatTab: React.FC = () => {
   });
   const chatFileInputRef = useRef<HTMLInputElement>(null);
 
-  // Local randomized greeting for empty chat (independent language PL/EN/RO + variant 1..8)
-  const [emptyGreetingRoll, setEmptyGreetingRoll] = useState<{
-    lang: GreetingLang;
-    variant: number;
-  }>(() => rollRandomEmptyChatGreeting());
-  const prevHadUserMessagesRef = useRef<boolean>(
-    chatMessages.some((m) => m.role === "user")
-  );
+  // Sync per-UID document context preference whenever the signed-in account changes
+  useEffect(() => {
+    try {
+      const uid = user.id?.trim();
+      if (!uid) {
+        setAllowDocLibraryContext(true);
+        return;
+      }
+      const saved = localStorage.getItem(`ask_elon_${uid}_ai_doc_access`);
+      setAllowDocLibraryContext(saved !== "false");
+    } catch {
+      setAllowDocLibraryContext(true);
+    }
+  }, [user.id]);
 
   // Assign a deterministic, capped stagger slot per newly arriving batch of chat messages
   const messageStaggerById = useMemo(() => {
@@ -1436,23 +1324,11 @@ export const ChatTab: React.FC = () => {
     [chatMessages]
   );
 
-  // Re-roll greeting whenever chat resets from active conversation back to empty
-  useEffect(() => {
-    if (prevHadUserMessagesRef.current && !hasUserMessages) {
-      setEmptyGreetingRoll(rollRandomEmptyChatGreeting());
-    }
-    prevHadUserMessagesRef.current = hasUserMessages;
-  }, [hasUserMessages]);
-
-  const emptyChatGreetingText = useMemo(() => {
-    const list = EMPTY_CHAT_GREETINGS[emptyGreetingRoll.lang];
-    const item = list[emptyGreetingRoll.variant] ?? list[0];
-    const firstName = (user.fullName || "").trim().split(/\s+/)[0] || "";
-    if (firstName) {
-      return item.withName.replace("{name}", firstName);
-    }
-    return item.withoutName;
-  }, [emptyGreetingRoll, user.fullName]);
+  // Static UI greeting in the user's profile language (never calls Gemini; updates immediately on locale change)
+  const emptyChatGreetingText = useMemo(
+    () => buildEmptyChatGreeting(locale, user.fullName),
+    [locale, user.fullName]
+  );
 
   const typingSuggestions = useMemo(
     () => getLocalTypingSuggestions(chatDraft, locale),
@@ -7156,11 +7032,11 @@ export const ChatTab: React.FC = () => {
             animate="visible"
             className="max-w-3xl mx-auto space-y-3.5 pb-2 [overflow-anchor:none]"
           >
-          {/* Local randomized Elon greeting bubble shown ONLY on empty chat (never persisted or sent to AI) */}
+          {/* Static Elon greeting bubble in user's profile language shown ONLY on empty chat (never calls Gemini) */}
           <AnimatePresence mode="popLayout" initial={true}>
             {!hasUserMessages && (
               <motion.div
-                key="empty-chat-greeting"
+                key={`empty-chat-greeting-${locale}`}
                 layout={prefersReducedMotion ? false : "position"}
                 variants={chatMessageItemVariants}
                 custom={{ isAI: true, staggerIndex: 0, reducedMotion: prefersReducedMotion }}
@@ -7172,7 +7048,7 @@ export const ChatTab: React.FC = () => {
               >
                 <div className="chat-bubble-elon max-w-[92%] sm:max-w-[85%] px-4 py-3.5 rounded-2xl shadow-xs">
                   <p
-                    lang={emptyGreetingRoll.lang}
+                    lang={locale}
                     className="text-[15px] leading-[1.55] text-[var(--text-primary)] whitespace-pre-wrap break-words"
                   >
                     {emptyChatGreetingText}

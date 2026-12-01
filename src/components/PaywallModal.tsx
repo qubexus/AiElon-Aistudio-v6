@@ -2,7 +2,6 @@ import React, { useState } from "react";
 import { useApp } from "../context/AppContext";
 import { useSubscription } from "../context/SubscriptionContext";
 import {
-  createStripeCheckoutSession,
   createBillingPortalSession,
   navigateToStripeUrl,
 } from "../services/paymentService";
@@ -10,12 +9,12 @@ import {
   X,
   ShieldCheck,
   Check,
-  CreditCard,
   Lock,
   ExternalLink,
   AlertTriangle,
   Loader2,
   Tag,
+  RefreshCw,
 } from "lucide-react";
 
 export const PaywallModal: React.FC = () => {
@@ -26,7 +25,8 @@ export const PaywallModal: React.FC = () => {
     locale,
     t,
   } = useApp();
-  const { subscriptionActive, paidUntil, hasBillingPortal } = useSubscription();
+  const { subscriptionActive, paidUntil, hasBillingPortal, refreshSubscriptionStatus } =
+    useSubscription();
 
   const [isBusy, setIsBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -58,10 +58,10 @@ export const PaywallModal: React.FC = () => {
         : "9.99 GBP / month. Launch offer: first month 4.99 GBP for the first 50 customers (code ASKELON50)",
     promoHint:
       locale === "pl"
-        ? "Kod ASKELON50 wpisujesz na stronie płatności Stripe Checkout."
+        ? "Płatność odbywa się bezpiecznie wewnątrz aplikacji przez Stripe Payment Element."
         : locale === "ro"
-        ? "Codul ASKELON50 se introduce pe pagina Stripe Checkout."
-        : "Enter code ASKELON50 directly on Stripe Checkout.",
+        ? "Plata are loc în siguranță direct în aplicație prin Stripe Payment Element."
+        : "Payments are processed securely in-app via Stripe Payment Element.",
     renewalNote:
       locale === "pl"
         ? "Odnawia się automatycznie co miesiąc do momentu anulowania"
@@ -88,13 +88,12 @@ export const PaywallModal: React.FC = () => {
         : "Active subscription required (£9.99/mo)",
     badgeActive: locale === "pl" ? "AKTYWNA" : locale === "ro" ? "ACTIV" : "ACTIVE",
     badgeRequired: locale === "pl" ? "WYMAGANA" : locale === "ro" ? "NECESAR" : "REQUIRED",
-    payBtn: locale === "pl" ? "Zapłać" : locale === "ro" ? "Plătește" : "Pay",
-    payLoading:
+    refreshBtn:
       locale === "pl"
-        ? "Przekierowujemy do płatności…"
+        ? "Sprawdź status subskrypcji"
         : locale === "ro"
-        ? "Redirecționăm către plată…"
-        : "Redirecting to payment…",
+        ? "Verifică statusul abonamentului"
+        : "Refresh subscription status",
     manageBtn:
       locale === "pl"
         ? "Zarządzaj subskrypcją"
@@ -103,10 +102,10 @@ export const PaywallModal: React.FC = () => {
         : "Manage subscription",
     openStripeBtn:
       locale === "pl"
-        ? "Otwórz w Stripe"
+        ? "Otwórz portal Stripe"
         : locale === "ro"
-        ? "Deschide în Stripe"
-        : "Open in Stripe",
+        ? "Deschide portalul Stripe"
+        : "Open Stripe Portal",
     termsLink:
       locale === "pl"
         ? "Regulamin (obowiązuje wyłącznie wersja angielska)"
@@ -115,32 +114,22 @@ export const PaywallModal: React.FC = () => {
         : "Terms & Conditions (English version applies)",
     securityNote:
       locale === "pl"
-        ? "Hostowana płatność Stripe Checkout (tryb TESTOWY)."
+        ? "Płatności Stripe Payment Element (tryb TESTOWY)."
         : locale === "ro"
-        ? "Plată găzduită Stripe Checkout (mod TEST)."
-        : "Hosted Stripe Checkout (TEST mode).",
+        ? "Plăți Stripe Payment Element (mod TEST)."
+        : "Stripe Payment Element (TEST mode).",
   };
 
-  const handleCheckout = async () => {
+  const handleRefreshStatus = async () => {
     setActionError(null);
-    setFallbackUrl(null);
     setIsBusy(true);
     try {
-      const { url } = await createStripeCheckoutSession();
-      const mode = navigateToStripeUrl(url);
-      if (mode === "popup" || mode === "blocked") {
-        setFallbackUrl(url);
+      const status = await refreshSubscriptionStatus({ reconcile: true });
+      if (!status?.active) {
+        setIsPaywallModalOpen(false);
       }
     } catch (err: any) {
-      console.error("[Stripe Checkout] Modal checkout error:", err);
-      setActionError(
-        err?.message ||
-          (locale === "pl"
-            ? "Nie udało się rozpocząć płatności"
-            : locale === "ro"
-            ? "Nu s-a putut iniția plata"
-            : "Failed to start payment")
-      );
+      setActionError(err?.message || "Failed to refresh subscription status.");
     } finally {
       setIsBusy(false);
     }
@@ -184,57 +173,59 @@ export const PaywallModal: React.FC = () => {
       role="dialog"
       aria-modal="true"
     >
-      <div className="relative bg-[#141B23] border border-[#2C3847] rounded-3xl w-full max-w-md shadow-2xl overflow-hidden p-5 sm:p-6 my-auto">
+      <div className="relative bg-white dark:bg-[#1E2732] border border-[#E2E8F0] dark:border-[#2C3847] rounded-2xl w-full max-w-md shadow-2xl overflow-hidden p-5 sm:p-6 my-auto text-[#1E293B] dark:text-[#F1F5F9]">
         <button
           type="button"
           onClick={() => setIsPaywallModalOpen(false)}
           aria-label="Close"
-          className="absolute top-4 right-4 z-10 p-1.5 rounded-lg bg-[#1E2732] hover:bg-[#2C3847] text-[#94A3B8] hover:text-white transition-colors cursor-pointer"
+          className="absolute top-4 right-4 z-10 p-1.5 rounded-lg bg-[#F1F5F9] dark:bg-[#141B23] hover:bg-[#E2E8F0] dark:hover:bg-[#2C3847] text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-white transition-colors cursor-pointer"
         >
           <X className="w-4 h-4" />
         </button>
 
         <div className="flex flex-col items-center text-center mb-4">
-          <div className="w-12 h-12 rounded-2xl bg-[#D97724] flex items-center justify-center text-white shadow-lg mb-2.5">
+          <div className="w-12 h-12 rounded-2xl bg-[#0F766E] dark:bg-[#2DD4BF] flex items-center justify-center text-white dark:text-[#141B23] shadow-lg mb-2.5">
             <ShieldCheck className="w-7 h-7" />
           </div>
-          <h2 className="text-xl font-black text-[#F1F5F9]">{copy.title}</h2>
-          <p className="text-xs font-bold text-[#F8FAFC] mt-2 leading-relaxed">
+          <h2 className="text-xl font-extrabold text-[#0F172A] dark:text-[#F8FAFC]">{copy.title}</h2>
+          <p className="text-xs font-semibold text-[#475569] dark:text-[#CBD5E1] mt-2 leading-relaxed">
             {copy.priceAndPromo}
           </p>
-          <div className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-[#1E2732] border border-[#D97724]/35 text-[11px] text-[#E2E8F0]">
-            <Tag className="w-3.5 h-3.5 text-[#D97724] shrink-0" />
+          <div className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-[#F8FAFC] dark:bg-[#141B23] border border-[#E2E8F0] dark:border-[#2C3847] text-[11px] text-[#475569] dark:text-[#94A3B8]">
+            <Tag className="w-3.5 h-3.5 text-[#0F766E] dark:text-[#2DD4BF] shrink-0" />
             <span>{copy.promoHint}</span>
           </div>
         </div>
 
-        <div className="mb-4 rounded-2xl bg-[#1E2732] border border-[#2C3847] p-3.5 flex items-center justify-between gap-2">
+        <div className="mb-4 rounded-xl bg-[#F8FAFC] dark:bg-[#141B23] border border-[#E2E8F0] dark:border-[#2C3847] p-3.5 flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <p className="text-[10px] font-bold uppercase tracking-wider text-[#94A3B8]">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-[#64748B] dark:text-[#94A3B8]">
               {copy.statusHeading}
             </p>
-            <p className="text-xs font-extrabold text-[#F1F5F9] mt-0.5 truncate">
+            <p className="text-xs font-extrabold text-[#0F172A] dark:text-[#F1F5F9] mt-0.5 truncate">
               {subscriptionActive ? copy.statusActive : copy.statusInactive}
             </p>
           </div>
           <span
-            className={`text-[10px] font-extrabold px-2.5 py-1 rounded-full shrink-0 ${
+            className={`text-[10px] font-extrabold px-2.5 py-1 rounded-lg shrink-0 ${
               subscriptionActive
-                ? "bg-[#52B798]/20 text-[#52B798] border border-[#52B798]/40"
-                : "bg-[#D97724]/20 text-[#FBBF24] border border-[#D97724]/40"
+                ? "bg-[#0F766E]/10 dark:bg-[#2DD4BF]/15 text-[#0F766E] dark:text-[#2DD4BF] border border-[#0F766E]/30 dark:border-[#2DD4BF]/35"
+                : "bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35"
             }`}
           >
             {subscriptionActive ? copy.badgeActive : copy.badgeRequired}
           </span>
         </div>
 
-        <div className="space-y-2 mb-4 bg-[#1E2732]/70 p-3.5 rounded-2xl border border-[#2C3847]">
+        <div className="space-y-2 mb-4 bg-[#F8FAFC] dark:bg-[#141B23] p-3.5 rounded-xl border border-[#E2E8F0] dark:border-[#2C3847]">
           {features.map((feat, idx) => (
             <div key={idx} className="flex items-start gap-2.5">
-              <div className="w-4 h-4 rounded-full bg-[#52B798]/20 text-[#52B798] flex items-center justify-center shrink-0 mt-0.5">
+              <div className="w-4 h-4 rounded-full bg-[#0F766E]/15 dark:bg-[#2DD4BF]/20 text-[#0F766E] dark:text-[#2DD4BF] flex items-center justify-center shrink-0 mt-0.5">
                 <Check className="w-3 h-3 stroke-[3]" />
               </div>
-              <span className="text-xs text-[#F1F5F9] leading-relaxed font-medium">{feat}</span>
+              <span className="text-xs text-[#1E293B] dark:text-[#F1F5F9] leading-relaxed font-medium">
+                {feat}
+              </span>
             </div>
           ))}
         </div>
@@ -242,9 +233,9 @@ export const PaywallModal: React.FC = () => {
         {actionError && (
           <div
             role="alert"
-            className="mb-3 rounded-xl bg-red-500/15 border-2 border-red-500/60 px-3.5 py-2.5 text-xs font-bold text-red-100 flex items-start gap-2"
+            className="mb-3 rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:text-[#FCA5A5] flex items-start gap-2"
           >
-            <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+            <AlertTriangle className="w-4 h-4 text-red-600 dark:text-[#F87171] shrink-0 mt-0.5" />
             <span>{actionError}</span>
           </div>
         )}
@@ -254,7 +245,7 @@ export const PaywallModal: React.FC = () => {
             type="button"
             onClick={handleManagePortal}
             disabled={isBusy || !hasBillingPortal}
-            className="w-full flex items-center justify-center gap-2 py-3.5 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D9488] text-white font-black text-xs sm:text-sm shadow-xl transition-all cursor-pointer disabled:opacity-60"
+            className="w-full min-h-[48px] flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D9488] dark:bg-[#2DD4BF] dark:hover:bg-[#14B8A6] text-white dark:text-[#141B23] font-extrabold text-sm transition-colors cursor-pointer disabled:opacity-60"
           >
             {isBusy ? (
               <Loader2 className="w-4 h-4 animate-spin shrink-0" />
@@ -266,21 +257,16 @@ export const PaywallModal: React.FC = () => {
         ) : (
           <button
             type="button"
-            onClick={handleCheckout}
+            onClick={handleRefreshStatus}
             disabled={isBusy}
-            className="w-full flex items-center justify-center gap-2 py-3.5 px-4 rounded-xl bg-[#D97724] hover:bg-[#C2651A] text-white font-black text-xs sm:text-sm shadow-xl transition-all cursor-pointer disabled:opacity-60"
+            className="w-full min-h-[48px] flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D9488] dark:bg-[#2DD4BF] dark:hover:bg-[#14B8A6] text-white dark:text-[#141B23] font-extrabold text-sm transition-colors cursor-pointer disabled:opacity-60"
           >
             {isBusy ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                <span>{copy.payLoading}</span>
-              </>
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
             ) : (
-              <>
-                <CreditCard className="w-4 h-4 shrink-0" />
-                <span>{copy.payBtn}</span>
-              </>
+              <RefreshCw className="w-4 h-4 shrink-0" />
             )}
+            <span>{copy.refreshBtn}</span>
           </button>
         )}
 
@@ -290,7 +276,7 @@ export const PaywallModal: React.FC = () => {
               href={fallbackUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#2DD4BF] underline"
+              className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#0F766E] dark:text-[#2DD4BF] underline"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               <span>{copy.openStripeBtn}</span>
@@ -299,18 +285,20 @@ export const PaywallModal: React.FC = () => {
         )}
 
         <div className="mt-3 text-center space-y-1">
-          <p className="text-[11px] font-semibold text-[#CBD5E1]">{copy.renewalNote}</p>
+          <p className="text-[11px] font-semibold text-[#64748B] dark:text-[#CBD5E1]">
+            {copy.renewalNote}
+          </p>
           <button
             type="button"
             onClick={() => setIsTermsPrivacyModalOpen(true)}
-            className="text-[11px] text-[#2DD4BF] underline font-bold hover:opacity-80 cursor-pointer"
+            className="text-[11px] text-[#0F766E] dark:text-[#2DD4BF] underline font-bold hover:opacity-80 cursor-pointer"
           >
             {copy.termsLink}
           </button>
         </div>
 
-        <div className="flex items-center justify-center gap-1.5 text-[10px] text-[#94A3B8]/80 mt-4">
-          <Lock className="w-3 h-3 text-[#52B798] shrink-0" />
+        <div className="flex items-center justify-center gap-1.5 text-[10px] text-[#64748B] dark:text-[#94A3B8] mt-4">
+          <Lock className="w-3 h-3 text-[#0F766E] dark:text-[#2DD4BF] shrink-0" />
           <span>{copy.securityNote}</span>
         </div>
       </div>

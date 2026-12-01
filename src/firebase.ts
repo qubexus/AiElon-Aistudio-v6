@@ -30,6 +30,7 @@ import {
   ChatMessage,
   RecentUnsavedChat,
 } from "./types";
+import { isValidLocale, resolveSyncedAccountLocale } from "./utils/chatGreeting";
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
@@ -191,6 +192,22 @@ export function isBootstrappedAdminEmail(email?: string | null): boolean {
   return (BOOTSTRAPPED_ADMIN_EMAILS as readonly string[]).includes(normalized);
 }
 
+export type AuthProviderType = "google" | "password";
+
+export function resolveAuthProvider(
+  fbUser: FirebaseUser,
+  fallback?: AuthProviderType
+): AuthProviderType {
+  const providers = fbUser.providerData || [];
+  if (providers.some((p) => p.providerId === "google.com")) {
+    return "google";
+  }
+  if (providers.some((p) => p.providerId === "password")) {
+    return "password";
+  }
+  return fallback || "google";
+}
+
 export interface FirestoreUserAccount {
   uid: string;
   email: string;
@@ -198,7 +215,7 @@ export interface FirestoreUserAccount {
   photoUrl?: string;
   locale: Locale;
   role: "user" | "admin";
-  provider: "google";
+  provider: AuthProviderType;
   acceptedTermsAt?: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
@@ -210,10 +227,10 @@ function sanitizeString(value: string | null | undefined, maxLen: number): strin
 }
 
 function sanitizeLocale(value?: string | null): Locale {
-  if (value === "pl" || value === "en" || value === "ro") {
+  if (isValidLocale(value)) {
     return value;
   }
-  return "en";
+  return "pl";
 }
 
 function assertValidUid(uid: string): string {
@@ -258,7 +275,9 @@ export async function fetchUserAccountDoc(
 export interface SyncUserAccountOptions {
   preferredDisplayName?: string;
   locale?: Locale;
+  forceLocale?: boolean;
   acceptedTermsAt?: string;
+  provider?: AuthProviderType;
 }
 
 // Per-UID serialization queue so overlapping auth callbacks never race on the same document
@@ -302,7 +321,11 @@ async function executeAtomicUserAccountSync(
       fbUser.photoURL || existing?.photoUrl || "",
       USER_ACCOUNT_LIMITS.PHOTO_URL_MAX
     );
-    const safeLocale = sanitizeLocale(options.locale || existing?.locale || "en");
+    const safeLocale = resolveSyncedAccountLocale(
+      existing?.locale,
+      options.locale,
+      Boolean(options.forceLocale)
+    );
     const safeTerms = sanitizeString(
       options.acceptedTermsAt || existing?.acceptedTermsAt || "",
       USER_ACCOUNT_LIMITS.ACCEPTED_TERMS_MAX
@@ -311,6 +334,7 @@ async function executeAtomicUserAccountSync(
     const isBootstrappedAdmin = Boolean(
       fbUser.emailVerified && isBootstrappedAdminEmail(validEmail)
     );
+    const resolvedProvider = resolveAuthProvider(fbUser, options.provider);
 
     if (!existing) {
       isNewAccount = true;
@@ -322,7 +346,7 @@ async function executeAtomicUserAccountSync(
         displayName: resolvedName,
         locale: safeLocale,
         role: resolvedRole,
-        provider: "google",
+        provider: resolvedProvider,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
         lastLoginAt: serverTimestamp(),
@@ -341,7 +365,7 @@ async function executeAtomicUserAccountSync(
         photoUrl: safePhotoUrl || undefined,
         locale: safeLocale,
         role: resolvedRole,
-        provider: "google",
+        provider: resolvedProvider,
         acceptedTermsAt: safeTerms || undefined,
       };
     } else {
@@ -350,7 +374,11 @@ async function executeAtomicUserAccountSync(
       const nextName = options.preferredDisplayName
         ? resolvedName
         : existing.displayName || resolvedName;
-      const nextLocale = options.locale ? safeLocale : existing.locale;
+      const nextLocale = resolveSyncedAccountLocale(
+        existing.locale,
+        options.locale,
+        Boolean(options.forceLocale)
+      );
       const nextRole: "user" | "admin" = isBootstrappedAdmin ? "admin" : existing.role;
       const updatePayload: Record<string, unknown> = {
         email: validEmail,
@@ -400,7 +428,7 @@ async function executeAtomicUserAccountSync(
         displayName: fbUser.displayName || "Ask Elon Member",
         locale: sanitizeLocale(options.locale),
         role: fbUser.emailVerified && isBootstrappedAdminEmail(fbUser.email) ? "admin" : "user",
-        provider: "google",
+        provider: resolveAuthProvider(fbUser, options.provider),
       },
     isNewAccount,
   };

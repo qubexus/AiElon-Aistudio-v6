@@ -9,6 +9,11 @@ import {
   ArrowRight,
   Lock,
   Check,
+  Mail,
+  KeyRound,
+  Eye,
+  EyeOff,
+  CheckCircle2,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useApp } from "../context/AppContext";
@@ -18,6 +23,17 @@ import { AskElonShieldLogo } from "./AskElonShieldLogo";
 import { USER_ACCOUNT_LIMITS } from "../firebase";
 
 type AuthMode = "login" | "register";
+type ActiveAuthAction = "google" | "email" | "reset" | null;
+
+interface EmailFormErrors {
+  email?: string;
+  password?: string;
+  confirmPassword?: string;
+  terms?: string;
+}
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const MIN_PASSWORD_LENGTH = 8;
 
 const GoogleIcon: React.FC<{ className?: string }> = ({ className = "w-5 h-5 shrink-0" }) => (
   <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
@@ -47,7 +63,16 @@ const LOCALE_OPTIONS: { code: Locale; label: string; short: string }[] = [
 ];
 
 export const AuthPage: React.FC = () => {
-  const { signInWithGoogle, registerWithGoogle, authLoading, authError, clearAuthError } = useAuth();
+  const {
+    signInWithGoogle,
+    registerWithGoogle,
+    signInWithEmail,
+    registerWithEmail,
+    sendPasswordReset,
+    authLoading,
+    authError,
+    clearAuthError,
+  } = useAuth();
   const {
     locale,
     setLocale,
@@ -55,6 +80,7 @@ export const AuthPage: React.FC = () => {
     toggleThemeMode,
     setIsTermsPrivacyModalOpen,
     showToast,
+    t,
   } = useApp();
   const haptics = useHaptics();
   const prefersReducedMotion = useReducedMotion();
@@ -63,6 +89,16 @@ export const AuthPage: React.FC = () => {
   const [displayName, setDisplayName] = useState("");
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [logoLoadFailed, setLogoLoadFailed] = useState(false);
+
+  // Email/password form state
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState<EmailFormErrors>({});
+  const [resetSentNotice, setResetSentNotice] = useState<string | null>(null);
+  const [activeAction, setActiveAction] = useState<ActiveAuthAction>(null);
 
   const copy = {
     eyebrow:
@@ -236,56 +272,200 @@ export const AuthPage: React.FC = () => {
         : "Google OAuth 2.0 authentication · UK GDPR aligned · Never shared with your employer",
   };
 
+  const isValidEmailAddress = (value: string): boolean => {
+    const trimmed = value.trim();
+    return trimmed.length >= USER_ACCOUNT_LIMITS.EMAIL_MIN &&
+      trimmed.length <= USER_ACCOUNT_LIMITS.EMAIL_MAX &&
+      EMAIL_REGEX.test(trimmed);
+  };
+
   const handleSwitchMode = (nextMode: AuthMode) => {
     haptics.select();
     clearAuthError();
+    setFieldErrors({});
+    setResetSentNotice(null);
     setMode(nextMode);
   };
 
   const handleGoogleLogin = async () => {
     haptics.medium();
-    const res = await signInWithGoogle(locale);
-    if (res.success) {
-      haptics.success();
-      showToast(
-        res.isNewAccount
-          ? locale === "pl"
-            ? "Witamy w Ask Elon! Utworzono Twoje konto Google."
-            : locale === "ro"
-            ? "Bun venit în Ask Elon! Contul tău Google a fost creat."
-            : "Welcome to Ask Elon! Your Google account is ready."
-          : locale === "pl"
-          ? "Zalogowano pomyślnie przez Google."
-          : locale === "ro"
-          ? "Conectare reușită cu Google."
-          : "Signed in with Google."
-      );
-    } else {
-      haptics.error();
+    setFieldErrors({});
+    setResetSentNotice(null);
+    setActiveAction("google");
+    try {
+      const res = await signInWithGoogle(locale);
+      if (res.success) {
+        haptics.success();
+        const effectiveLocale = res.account?.locale || locale;
+        showToast(
+          res.isNewAccount
+            ? effectiveLocale === "pl"
+              ? "Witamy w Ask Elon! Utworzono Twoje konto Google."
+              : effectiveLocale === "ro"
+              ? "Bun venit în Ask Elon! Contul tău Google a fost creat."
+              : "Welcome to Ask Elon! Your Google account is ready."
+            : effectiveLocale === "pl"
+            ? "Zalogowano pomyślnie przez Google."
+            : effectiveLocale === "ro"
+            ? "Conectare reușită cu Google."
+            : "Signed in with Google."
+        );
+      } else {
+        haptics.error();
+      }
+    } finally {
+      setActiveAction(null);
     }
   };
 
-  const handleGoogleRegister = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleGoogleRegister = async () => {
     haptics.medium();
-    const res = await registerWithGoogle({
-      displayName: displayName.slice(0, USER_ACCOUNT_LIMITS.DISPLAY_NAME_MAX),
-      locale,
-      acceptedTerms,
-    });
-    if (res.success) {
-      haptics.success();
-      showToast(
-        locale === "pl"
-          ? "Rejestracja przez Google zakończona pomyślnie!"
-          : locale === "ro"
-          ? "Înregistrarea cu Google a fost finalizată!"
-          : "Registration with Google complete!"
-      );
-    } else {
-      haptics.error();
+    setFieldErrors({});
+    setResetSentNotice(null);
+    setActiveAction("google");
+    try {
+      const res = await registerWithGoogle({
+        displayName: displayName.slice(0, USER_ACCOUNT_LIMITS.DISPLAY_NAME_MAX),
+        locale,
+        acceptedTerms,
+      });
+      if (res.success) {
+        haptics.success();
+        showToast(
+          locale === "pl"
+            ? "Rejestracja przez Google zakończona pomyślnie!"
+            : locale === "ro"
+            ? "Înregistrarea cu Google a fost finalizată!"
+            : "Registration with Google complete!"
+        );
+      } else {
+        haptics.error();
+      }
+    } finally {
+      setActiveAction(null);
     }
   };
+
+  const handleEmailLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    clearAuthError();
+    setResetSentNotice(null);
+
+    const nextErrors: EmailFormErrors = {};
+    if (!isValidEmailAddress(email)) {
+      nextErrors.email = t("authValidationInvalidEmail");
+    }
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      nextErrors.password = t("authValidationPasswordMin");
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setFieldErrors(nextErrors);
+      haptics.error();
+      return;
+    }
+
+    setFieldErrors({});
+    haptics.medium();
+    setActiveAction("email");
+    try {
+      const res = await signInWithEmail({
+        email: email.trim(),
+        password,
+        locale,
+      });
+      if (res.success) {
+        haptics.success();
+        showToast(t("authEmailSignedInToast"));
+      } else {
+        haptics.error();
+      }
+    } finally {
+      setActiveAction(null);
+    }
+  };
+
+  const handleEmailRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    clearAuthError();
+    setResetSentNotice(null);
+
+    const nextErrors: EmailFormErrors = {};
+    if (!isValidEmailAddress(email)) {
+      nextErrors.email = t("authValidationInvalidEmail");
+    }
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      nextErrors.password = t("authValidationPasswordMin");
+    }
+    if (confirmPassword !== password || confirmPassword.length === 0) {
+      nextErrors.confirmPassword = t("authValidationPasswordMismatch");
+    }
+    if (!acceptedTerms) {
+      nextErrors.terms = t("authValidationAcceptTerms");
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setFieldErrors(nextErrors);
+      haptics.error();
+      return;
+    }
+
+    setFieldErrors({});
+    haptics.medium();
+    setActiveAction("email");
+    try {
+      const res = await registerWithEmail({
+        email: email.trim(),
+        password,
+        displayName: displayName.slice(0, USER_ACCOUNT_LIMITS.DISPLAY_NAME_MAX),
+        locale,
+        acceptedTerms,
+      });
+      if (res.success) {
+        haptics.success();
+        showToast(t("authEmailRegisteredToast"));
+      } else {
+        haptics.error();
+      }
+    } finally {
+      setActiveAction(null);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    clearAuthError();
+    setResetSentNotice(null);
+
+    if (!isValidEmailAddress(email)) {
+      setFieldErrors((prev) => ({
+        ...prev,
+        email: t("authValidationInvalidEmail"),
+      }));
+      haptics.error();
+      return;
+    }
+
+    setFieldErrors((prev) => ({ ...prev, email: undefined }));
+    haptics.medium();
+    setActiveAction("reset");
+    try {
+      const res = await sendPasswordReset(email.trim(), locale);
+      if (res.success) {
+        haptics.success();
+        const notice = t("authPasswordResetSent");
+        setResetSentNotice(notice);
+        showToast(notice);
+      } else {
+        haptics.error();
+      }
+    } finally {
+      setActiveAction(null);
+    }
+  };
+
+  const isGoogleLoading = authLoading && activeAction === "google";
+  const isEmailLoading = authLoading && activeAction === "email";
+  const isResetLoading = authLoading && activeAction === "reset";
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#141B23] text-[#1E293B] dark:text-[#F1F5F9] flex flex-col font-sans selection:bg-[#0F766E] selection:text-white transition-colors duration-200">
@@ -399,7 +579,7 @@ export const AuthPage: React.FC = () => {
             </div>
           </motion.section>
 
-          {/* Right Column: Login & Google Registration Card */}
+          {/* Right Column: Login & Registration Card */}
           <motion.section
             initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
@@ -452,6 +632,17 @@ export const AuthPage: React.FC = () => {
                 </div>
               )}
 
+              {/* Password Reset Success Notice */}
+              {resetSentNotice && !authError && (
+                <div
+                  role="status"
+                  className="rounded-xl bg-[#0F766E]/10 dark:bg-[#2DD4BF]/10 border border-[#0F766E]/30 dark:border-[#2DD4BF]/30 px-3.5 py-3 flex items-start gap-2.5 text-xs font-medium text-[#0F766E] dark:text-[#5EEAD4]"
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#0F766E] dark:text-[#2DD4BF]" />
+                  <span>{resetSentNotice}</span>
+                </div>
+              )}
+
               {mode === "login" ? (
                 <div className="space-y-5">
                   <div className="space-y-1.5">
@@ -463,13 +654,14 @@ export const AuthPage: React.FC = () => {
                     </p>
                   </div>
 
+                  {/* Existing Google Sign-In Button (unchanged OAuth flow) */}
                   <button
                     type="button"
                     disabled={authLoading}
                     onClick={handleGoogleLogin}
                     className="w-full min-h-[48px] py-3 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D9488] dark:bg-[#2DD4BF] dark:hover:bg-[#14B8A6] disabled:opacity-60 text-white dark:text-[#141B23] text-sm font-extrabold flex items-center justify-center gap-3 transition-colors cursor-pointer whitespace-nowrap"
                   >
-                    {authLoading ? (
+                    {isGoogleLoading ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                         <span>{copy.signingInLabel}</span>
@@ -485,6 +677,131 @@ export const AuthPage: React.FC = () => {
                     )}
                   </button>
 
+                  {/* Thin Separator "lub" */}
+                  <div className="flex items-center gap-3" aria-hidden="true">
+                    <div className="h-px flex-1 bg-[#E2E8F0] dark:bg-[#2C3847]" />
+                    <span className="text-xs font-semibold text-[#64748B] dark:text-[#94A3B8]">
+                      {t("authOrDivider")}
+                    </span>
+                    <div className="h-px flex-1 bg-[#E2E8F0] dark:bg-[#2C3847]" />
+                  </div>
+
+                  {/* Email & Password Login Form */}
+                  <form onSubmit={handleEmailLogin} noValidate className="space-y-3.5">
+                    <div>
+                      <label
+                        htmlFor="login-email"
+                        className="block text-xs font-semibold text-[#475569] dark:text-[#CBD5E1] mb-1.5"
+                      >
+                        {t("authEmailLabel")}
+                      </label>
+                      <div className="relative">
+                        <Mail className="w-4 h-4 text-[#64748B] dark:text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="login-email"
+                          type="email"
+                          autoComplete="email"
+                          inputMode="email"
+                          maxLength={USER_ACCOUNT_LIMITS.EMAIL_MAX}
+                          value={email}
+                          onChange={(e) => {
+                            setEmail(e.target.value);
+                            if (fieldErrors.email) {
+                              setFieldErrors((prev) => ({ ...prev, email: undefined }));
+                            }
+                            if (authError) clearAuthError();
+                            if (resetSentNotice) setResetSentNotice(null);
+                          }}
+                          placeholder={t("authEmailPlaceholder")}
+                          aria-invalid={Boolean(fieldErrors.email)}
+                          className={`w-full min-h-[44px] rounded-xl bg-[#F8FAFC] dark:bg-[#141B23] border pl-9 pr-3 py-2.5 text-sm text-[#1E293B] dark:text-[#F1F5F9] placeholder-[#94A3B8] focus:outline-none transition-colors ${
+                            fieldErrors.email
+                              ? "border-red-500/70 focus:border-red-500"
+                              : "border-[#E2E8F0] dark:border-[#2C3847] focus:border-[#0F766E] dark:focus:border-[#2DD4BF]"
+                          }`}
+                        />
+                      </div>
+                      {fieldErrors.email && (
+                        <p className="mt-1.5 text-xs font-medium text-red-600 dark:text-[#FCA5A5]">
+                          {fieldErrors.email}
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <label
+                          htmlFor="login-password"
+                          className="block text-xs font-semibold text-[#475569] dark:text-[#CBD5E1]"
+                        >
+                          {t("authPasswordLabel")}
+                        </label>
+                        <button
+                          type="button"
+                          disabled={authLoading}
+                          onClick={handleForgotPassword}
+                          className="text-xs font-semibold text-[#0F766E] dark:text-[#2DD4BF] hover:underline disabled:opacity-60 cursor-pointer"
+                        >
+                          {isResetLoading ? t("authSendingResetLabel") : t("authForgotPasswordLink")}
+                        </button>
+                      </div>
+                      <div className="relative">
+                        <KeyRound className="w-4 h-4 text-[#64748B] dark:text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="login-password"
+                          type={showPassword ? "text" : "password"}
+                          autoComplete="current-password"
+                          value={password}
+                          onChange={(e) => {
+                            setPassword(e.target.value);
+                            if (fieldErrors.password) {
+                              setFieldErrors((prev) => ({ ...prev, password: undefined }));
+                            }
+                            if (authError) clearAuthError();
+                          }}
+                          placeholder={t("authPasswordPlaceholder")}
+                          aria-invalid={Boolean(fieldErrors.password)}
+                          className={`w-full min-h-[44px] rounded-xl bg-[#F8FAFC] dark:bg-[#141B23] border pl-9 pr-10 py-2.5 text-sm text-[#1E293B] dark:text-[#F1F5F9] placeholder-[#94A3B8] focus:outline-none transition-colors ${
+                            fieldErrors.password
+                              ? "border-red-500/70 focus:border-red-500"
+                              : "border-[#E2E8F0] dark:border-[#2C3847] focus:border-[#0F766E] dark:focus:border-[#2DD4BF]"
+                          }`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((prev) => !prev)}
+                          aria-label={showPassword ? t("authHidePasswordAria") : t("authShowPasswordAria")}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#64748B] dark:text-[#94A3B8] hover:text-[#1E293B] dark:hover:text-[#F1F5F9] cursor-pointer"
+                        >
+                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                      {fieldErrors.password && (
+                        <p className="mt-1.5 text-xs font-medium text-red-600 dark:text-[#FCA5A5]">
+                          {fieldErrors.password}
+                        </p>
+                      )}
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={authLoading}
+                      className="w-full min-h-[46px] py-2.5 px-4 rounded-xl bg-[#F1F5F9] hover:bg-[#E2E8F0] dark:bg-[#141B23] dark:hover:bg-[#192330] border border-[#CBD5E1] dark:border-[#2C3847] hover:border-[#0F766E]/60 dark:hover:border-[#2DD4BF]/60 disabled:opacity-60 text-[#0F172A] dark:text-[#F8FAFC] text-sm font-extrabold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {isEmailLoading ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin shrink-0 text-[#0F766E] dark:text-[#2DD4BF]" />
+                          <span>{t("authEmailSigningInLabel")}</span>
+                        </>
+                      ) : (
+                        <>
+                          <span>{t("authEmailSignInBtn")}</span>
+                          <ArrowRight className="w-4 h-4 shrink-0 text-[#0F766E] dark:text-[#2DD4BF]" />
+                        </>
+                      )}
+                    </button>
+                  </form>
+
                   <div className="pt-4 border-t border-[#E2E8F0] dark:border-[#2C3847] flex items-center justify-between gap-2 text-xs">
                     <span className="text-[#64748B] dark:text-[#94A3B8]">
                       {copy.switchToRegisterPrompt}
@@ -499,7 +816,7 @@ export const AuthPage: React.FC = () => {
                   </div>
                 </div>
               ) : (
-                <form onSubmit={handleGoogleRegister} className="space-y-4">
+                <div className="space-y-4">
                   <div className="space-y-1.5">
                     <h2 className="text-xl font-extrabold text-[#0F172A] dark:text-[#F8FAFC] tracking-tight">
                       {copy.registerHeading}
@@ -518,7 +835,7 @@ export const AuthPage: React.FC = () => {
                       {copy.displayNameLabel}
                     </label>
                     <div className="relative">
-                      <User className="w-4 h-4 text-[#64748B] dark:text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2" />
+                      <User className="w-4 h-4 text-[#64748B] dark:text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
                         id="register-display-name"
                         type="text"
@@ -572,6 +889,9 @@ export const AuthPage: React.FC = () => {
                         checked={acceptedTerms}
                         onChange={(e) => {
                           setAcceptedTerms(e.target.checked);
+                          if (fieldErrors.terms) {
+                            setFieldErrors((prev) => ({ ...prev, terms: undefined }));
+                          }
                           if (authError) clearAuthError();
                         }}
                         className="mt-0.5 w-4 h-4 rounded border-[#CBD5E1] dark:border-[#2C3847] accent-[#0F766E] dark:accent-[#2DD4BF] cursor-pointer shrink-0"
@@ -587,14 +907,21 @@ export const AuthPage: React.FC = () => {
                     >
                       {copy.readTermsLink}
                     </button>
+                    {fieldErrors.terms && (
+                      <p className="ml-6 text-xs font-medium text-red-600 dark:text-[#FCA5A5]">
+                        {fieldErrors.terms}
+                      </p>
+                    )}
                   </div>
 
+                  {/* Existing Google Register Button (unchanged OAuth flow) */}
                   <button
-                    type="submit"
+                    type="button"
                     disabled={authLoading}
+                    onClick={handleGoogleRegister}
                     className="w-full min-h-[48px] py-3 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D9488] dark:bg-[#2DD4BF] dark:hover:bg-[#14B8A6] disabled:opacity-60 text-white dark:text-[#141B23] text-sm font-extrabold flex items-center justify-center gap-3 transition-colors cursor-pointer whitespace-nowrap"
                   >
-                    {authLoading ? (
+                    {isGoogleLoading ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                         <span>{copy.signingInLabel}</span>
@@ -610,6 +937,171 @@ export const AuthPage: React.FC = () => {
                     )}
                   </button>
 
+                  {/* Thin Separator "lub" */}
+                  <div className="flex items-center gap-3" aria-hidden="true">
+                    <div className="h-px flex-1 bg-[#E2E8F0] dark:bg-[#2C3847]" />
+                    <span className="text-xs font-semibold text-[#64748B] dark:text-[#94A3B8]">
+                      {t("authOrDivider")}
+                    </span>
+                    <div className="h-px flex-1 bg-[#E2E8F0] dark:bg-[#2C3847]" />
+                  </div>
+
+                  {/* Email & Password Registration Form */}
+                  <form onSubmit={handleEmailRegister} noValidate className="space-y-3.5">
+                    <div>
+                      <label
+                        htmlFor="register-email"
+                        className="block text-xs font-semibold text-[#475569] dark:text-[#CBD5E1] mb-1.5"
+                      >
+                        {t("authEmailLabel")}
+                      </label>
+                      <div className="relative">
+                        <Mail className="w-4 h-4 text-[#64748B] dark:text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="register-email"
+                          type="email"
+                          autoComplete="email"
+                          inputMode="email"
+                          maxLength={USER_ACCOUNT_LIMITS.EMAIL_MAX}
+                          value={email}
+                          onChange={(e) => {
+                            setEmail(e.target.value);
+                            if (fieldErrors.email) {
+                              setFieldErrors((prev) => ({ ...prev, email: undefined }));
+                            }
+                            if (authError) clearAuthError();
+                          }}
+                          placeholder={t("authEmailPlaceholder")}
+                          aria-invalid={Boolean(fieldErrors.email)}
+                          className={`w-full min-h-[44px] rounded-xl bg-[#F8FAFC] dark:bg-[#141B23] border pl-9 pr-3 py-2.5 text-sm text-[#1E293B] dark:text-[#F1F5F9] placeholder-[#94A3B8] focus:outline-none transition-colors ${
+                            fieldErrors.email
+                              ? "border-red-500/70 focus:border-red-500"
+                              : "border-[#E2E8F0] dark:border-[#2C3847] focus:border-[#0F766E] dark:focus:border-[#2DD4BF]"
+                          }`}
+                        />
+                      </div>
+                      {fieldErrors.email && (
+                        <p className="mt-1.5 text-xs font-medium text-red-600 dark:text-[#FCA5A5]">
+                          {fieldErrors.email}
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="register-password"
+                        className="block text-xs font-semibold text-[#475569] dark:text-[#CBD5E1] mb-1.5"
+                      >
+                        {t("authPasswordLabel")}
+                      </label>
+                      <div className="relative">
+                        <KeyRound className="w-4 h-4 text-[#64748B] dark:text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="register-password"
+                          type={showPassword ? "text" : "password"}
+                          autoComplete="new-password"
+                          value={password}
+                          onChange={(e) => {
+                            setPassword(e.target.value);
+                            if (fieldErrors.password) {
+                              setFieldErrors((prev) => ({ ...prev, password: undefined }));
+                            }
+                            if (authError) clearAuthError();
+                          }}
+                          placeholder={t("authPasswordPlaceholder")}
+                          aria-invalid={Boolean(fieldErrors.password)}
+                          className={`w-full min-h-[44px] rounded-xl bg-[#F8FAFC] dark:bg-[#141B23] border pl-9 pr-10 py-2.5 text-sm text-[#1E293B] dark:text-[#F1F5F9] placeholder-[#94A3B8] focus:outline-none transition-colors ${
+                            fieldErrors.password
+                              ? "border-red-500/70 focus:border-red-500"
+                              : "border-[#E2E8F0] dark:border-[#2C3847] focus:border-[#0F766E] dark:focus:border-[#2DD4BF]"
+                          }`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((prev) => !prev)}
+                          aria-label={showPassword ? t("authHidePasswordAria") : t("authShowPasswordAria")}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#64748B] dark:text-[#94A3B8] hover:text-[#1E293B] dark:hover:text-[#F1F5F9] cursor-pointer"
+                        >
+                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                      {fieldErrors.password && (
+                        <p className="mt-1.5 text-xs font-medium text-red-600 dark:text-[#FCA5A5]">
+                          {fieldErrors.password}
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="register-confirm-password"
+                        className="block text-xs font-semibold text-[#475569] dark:text-[#CBD5E1] mb-1.5"
+                      >
+                        {t("authConfirmPasswordLabel")}
+                      </label>
+                      <div className="relative">
+                        <KeyRound className="w-4 h-4 text-[#64748B] dark:text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="register-confirm-password"
+                          type={showConfirmPassword ? "text" : "password"}
+                          autoComplete="new-password"
+                          value={confirmPassword}
+                          onChange={(e) => {
+                            setConfirmPassword(e.target.value);
+                            if (fieldErrors.confirmPassword) {
+                              setFieldErrors((prev) => ({ ...prev, confirmPassword: undefined }));
+                            }
+                            if (authError) clearAuthError();
+                          }}
+                          placeholder={t("authConfirmPasswordPlaceholder")}
+                          aria-invalid={Boolean(fieldErrors.confirmPassword)}
+                          className={`w-full min-h-[44px] rounded-xl bg-[#F8FAFC] dark:bg-[#141B23] border pl-9 pr-10 py-2.5 text-sm text-[#1E293B] dark:text-[#F1F5F9] placeholder-[#94A3B8] focus:outline-none transition-colors ${
+                            fieldErrors.confirmPassword
+                              ? "border-red-500/70 focus:border-red-500"
+                              : "border-[#E2E8F0] dark:border-[#2C3847] focus:border-[#0F766E] dark:focus:border-[#2DD4BF]"
+                          }`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowConfirmPassword((prev) => !prev)}
+                          aria-label={
+                            showConfirmPassword ? t("authHidePasswordAria") : t("authShowPasswordAria")
+                          }
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#64748B] dark:text-[#94A3B8] hover:text-[#1E293B] dark:hover:text-[#F1F5F9] cursor-pointer"
+                        >
+                          {showConfirmPassword ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                      {fieldErrors.confirmPassword && (
+                        <p className="mt-1.5 text-xs font-medium text-red-600 dark:text-[#FCA5A5]">
+                          {fieldErrors.confirmPassword}
+                        </p>
+                      )}
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={authLoading}
+                      className="w-full min-h-[46px] py-2.5 px-4 rounded-xl bg-[#F1F5F9] hover:bg-[#E2E8F0] dark:bg-[#141B23] dark:hover:bg-[#192330] border border-[#CBD5E1] dark:border-[#2C3847] hover:border-[#0F766E]/60 dark:hover:border-[#2DD4BF]/60 disabled:opacity-60 text-[#0F172A] dark:text-[#F8FAFC] text-sm font-extrabold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {isEmailLoading ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin shrink-0 text-[#0F766E] dark:text-[#2DD4BF]" />
+                          <span>{t("authEmailRegisteringLabel")}</span>
+                        </>
+                      ) : (
+                        <>
+                          <span>{t("authEmailRegisterBtn")}</span>
+                          <ArrowRight className="w-4 h-4 shrink-0 text-[#0F766E] dark:text-[#2DD4BF]" />
+                        </>
+                      )}
+                    </button>
+                  </form>
+
                   <div className="pt-4 border-t border-[#E2E8F0] dark:border-[#2C3847] flex items-center justify-between gap-2 text-xs">
                     <span className="text-[#64748B] dark:text-[#94A3B8]">
                       {copy.switchToLoginPrompt}
@@ -622,7 +1114,7 @@ export const AuthPage: React.FC = () => {
                       {copy.switchToLoginCta}
                     </button>
                   </div>
-                </form>
+                </div>
               )}
 
               {/* Quiet Security Footer */}

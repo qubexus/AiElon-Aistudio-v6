@@ -17,6 +17,18 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <style>
+      html.dark,
+      html.dark body {
+        background-color: #141B23;
+        color: #F1F5F9;
+      }
+      html.light-theme,
+      html.light-theme body {
+        background-color: #F8FAFC;
+        color: #1E293B;
+      }
+    </style>
     <script>
       (function () {
         try {
@@ -27,6 +39,17 @@
           root.classList.toggle("light-theme", mode === "light");
           root.setAttribute("data-theme", mode);
           root.style.colorScheme = mode;
+        } catch (e) {}
+        try {
+          var host = window.location && window.location.hostname ? window.location.hostname : "";
+          var isDevOrigin = host === "localhost" || host === "127.0.0.1" || host.indexOf("ais-dev-") === 0;
+          if (isDevOrigin && "serviceWorker" in navigator && navigator.serviceWorker && typeof navigator.serviceWorker.getRegistrations === "function") {
+            navigator.serviceWorker.getRegistrations().then(function (regs) {
+              regs.forEach(function (reg) {
+                try { reg.unregister(); } catch (e) {}
+              });
+            }).catch(function () {});
+          }
         } catch (e) {}
       })();
     </script>

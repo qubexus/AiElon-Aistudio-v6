@@ -136,17 +136,45 @@ function purgeStorageArea(store: Storage | undefined): void {
   } catch {}
 }
 
+async function purgeAppIndexedDb(): Promise<void> {
+  if (typeof window === "undefined" || !("indexedDB" in window)) return;
+  try {
+    const idb = window.indexedDB as IDBFactory & {
+      databases?: () => Promise<Array<{ name?: string }>>;
+    };
+    if (typeof idb.databases === "function") {
+      const dbs = await idb.databases();
+      for (const dbInfo of dbs) {
+        const name = dbInfo?.name || "";
+        // Only delete Ask Elon app-owned IndexedDB databases; never touch Firebase Auth internal DBs
+        if (/^ask[_-]elon/i.test(name)) {
+          try {
+            idb.deleteDatabase(name);
+          } catch {}
+        }
+      }
+    }
+  } catch {
+    // Ignore IndexedDB enumeration errors in restricted browsers
+  }
+}
+
 /**
- * Clears all localStorage and sessionStorage application data (including legacy keys,
- * migration keys, case box/manual docs keys, and per-user cached keys), keeping ONLY
- * device preferences (`ask_elon_locale`, `ask_elon_theme_mode`).
+ * Clears all localStorage, sessionStorage, Cache Storage, and app IndexedDB data
+ * (including legacy keys, migration keys, case box/manual docs keys, and per-user cached keys),
+ * keeping ONLY device theme (`ask_elon_theme_mode`) and pre-login selector (`ask_elon_locale`).
  * When `nextUid` is provided, writes `ask_elon_current_uid` after clearing.
  */
 export function resetLocalSession(nextUid?: string | null): void {
   if (typeof window !== "undefined") {
-    purgeStorageArea(window.localStorage);
-    purgeStorageArea(window.sessionStorage);
+    try {
+      purgeStorageArea(window.localStorage);
+    } catch {}
+    try {
+      purgeStorageArea(window.sessionStorage);
+    } catch {}
     void purgeUserOfflineDataCaches();
+    void purgeAppIndexedDb();
   } else {
     try {
       purgeStorageArea(typeof localStorage !== "undefined" ? localStorage : undefined);
@@ -230,17 +258,27 @@ export function saveUserProfile(user: UserProfile, uid?: string | null): void {
   } catch {}
 }
 
-export function loadLocale(): Locale {
+export function loadLocale(uid?: string | null): Locale {
   try {
+    const cleanUid = uid?.trim();
+    if (cleanUid) {
+      const scoped = localStorage.getItem(getScopedStorageKey(STORAGE_KEYS.LOCALE, cleanUid));
+      if (scoped === "pl" || scoped === "en" || scoped === "ro") return scoped;
+    }
     const raw = localStorage.getItem(STORAGE_KEYS.LOCALE);
     if (raw === "pl" || raw === "en" || raw === "ro") return raw;
   } catch {}
   return "pl";
 }
 
-export function saveLocale(locale: Locale): void {
+export function saveLocale(locale: Locale, uid?: string | null): void {
   try {
-    localStorage.setItem(STORAGE_KEYS.LOCALE, locale);
+    const cleanUid = uid?.trim();
+    if (cleanUid) {
+      localStorage.setItem(getScopedStorageKey(STORAGE_KEYS.LOCALE, cleanUid), locale);
+    } else {
+      localStorage.setItem(STORAGE_KEYS.LOCALE, locale);
+    }
   } catch {}
 }
 

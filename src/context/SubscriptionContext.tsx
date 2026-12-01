@@ -25,6 +25,7 @@ interface SubscriptionContextType {
   subscriptionError: string | null;
   refreshSubscriptionStatus: (options?: {
     sessionId?: string;
+    paymentIntentId?: string;
     reconcile?: boolean;
   }) => Promise<SubscriptionStatusResponse | null>;
 }
@@ -50,6 +51,7 @@ export const SubscriptionProvider: React.FC<{ children: ReactNode }> = ({ childr
   const refreshSubscriptionStatus = useCallback(
     async (options?: {
       sessionId?: string;
+      paymentIntentId?: string;
       reconcile?: boolean;
     }): Promise<SubscriptionStatusResponse | null> => {
       const uid = firebaseUser?.uid || null;
@@ -100,10 +102,12 @@ export const SubscriptionProvider: React.FC<{ children: ReactNode }> = ({ childr
     const searchParams =
       typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
     const sessionId = searchParams?.get("session_id") || undefined;
-    const isPaymentReturn = searchParams?.get("platnosc") === "ok";
+    const paymentIntentId = searchParams?.get("payment_intent") || undefined;
+    const isPaymentReturn = searchParams?.get("platnosc") === "ok" || Boolean(paymentIntentId);
 
     fetchSubscriptionStatus({
       sessionId,
+      paymentIntentId,
       reconcile: isPaymentReturn,
     })
       .then((result) => {

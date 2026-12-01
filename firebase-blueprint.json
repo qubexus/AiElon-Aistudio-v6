@@ -42,7 +42,7 @@
         },
         "provider": {
           "type": "string",
-          "enum": ["google"],
+          "enum": ["google", "password"],
           "description": "Authentication provider identifier."
         },
         "acceptedTermsAt": {

@@ -80,6 +80,7 @@ export const Header: React.FC = () => {
     user,
     setIsRegisterModalOpen,
     setIsAdminModalOpen,
+    logoutAndClearDevice,
     t,
   } = useApp();
   const { firebaseUser, signOutGoogle } = useAuth();
@@ -140,25 +141,25 @@ export const Header: React.FC = () => {
   }[] = [
     {
       id: "chat",
-      label: locale === "pl" ? "Asystent AI" : locale === "ro" ? "Asistent AI" : "AI Assistant",
+      label: t("tabChat"),
       tooltip:
         locale === "pl"
-          ? "Otwórz czat z asystentem AI"
+          ? "Czat z asystentem AI Elon"
           : locale === "ro"
-          ? "Deschide chatul cu asistentul AI"
-          : "Open AI Assistant Chat",
-      icon: <MessageSquare className="w-3.5 h-3.5" />,
+          ? "Chat cu asistentul AI Elon"
+          : "Chat with AI Assistant Elon",
+      icon: <MessageSquare className="w-3.5 h-3.5 shrink-0" />,
     },
     {
       id: "cases",
-      label: locale === "pl" ? "Sprawy" : locale === "ro" ? "Cazuri" : "Cases",
+      label: t("casesTitle"),
       tooltip:
         locale === "pl"
           ? "Zarządzaj zapisanymi sprawami i aktami"
           : locale === "ro"
           ? "Gestionează cazurile și dosarele salvate"
           : "Manage Saved Cases & Dossiers",
-      icon: <Briefcase className="w-3.5 h-3.5" />,
+      icon: <Briefcase className="w-3.5 h-3.5 shrink-0" />,
     },
     {
       id: "templates",
@@ -169,7 +170,7 @@ export const Header: React.FC = () => {
           : locale === "ro"
           ? "Răsfoiește și redactează scrisori UK"
           : "Browse & Draft Official UK Letters",
-      icon: <FileText className="w-3.5 h-3.5" />,
+      icon: <FileText className="w-3.5 h-3.5 shrink-0" />,
       count: sentLetters.length,
     },
     {
@@ -181,7 +182,7 @@ export const Header: React.FC = () => {
           : locale === "ro"
           ? "Forumul comunității din UK"
           : "UK Workers Community Forum",
-      icon: <Users className="w-3.5 h-3.5" />,
+      icon: <Users className="w-3.5 h-3.5 shrink-0" />,
     },
     {
       id: "profile",
@@ -192,7 +193,7 @@ export const Header: React.FC = () => {
           : locale === "ro"
           ? "Date personale și audit juridic"
           : "Personal Details & Legal Audit",
-      icon: <UserCheck className="w-3.5 h-3.5" />,
+      icon: <UserCheck className="w-3.5 h-3.5 shrink-0" />,
     },
   ];
 
@@ -254,103 +255,47 @@ export const Header: React.FC = () => {
 
   return (
     <header className="sticky top-0 z-30 bg-[var(--bg-surface)]/95 backdrop-blur-md border-b border-[var(--border-color)] transition-colors duration-200">
-      <div className="max-w-7xl mx-auto px-2.5 sm:px-5 h-15 flex items-center justify-between gap-1.5 sm:gap-2">
-        {/* Left: Full-Height Mascot (72px <360px, 96px >=360px) spanning into gradient banner + Title/Subtitle to right + Hamburger Menu */}
-        <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
-          <Tooltip
-            side="bottom"
-            content={
-              locale === "pl"
-                ? "Przejdź do czatu z Elonem"
-                : locale === "ro"
-                ? "Deschide chatul cu Elon"
-                : "Open Chat with Elon"
-            }
-            hint={robotStatusLabel}
-          >
+      <div className="max-w-7xl mx-auto px-3 sm:px-5 h-16 flex items-center justify-between gap-2 relative">
+        {/* Left: Protruding Robot Mascot with Flags + Brand Title */}
+        <div className="flex items-center min-w-0 relative pl-[clamp(78px,28vw,128px)]">
+          <Tooltip side="bottom" content="ask Elon" hint={robotStatusLabel}>
             <button
+              type="button"
               onClick={() => {
                 setActiveTab("chat");
                 triggerRobotReaction(robotState === "happy" ? "concerned" : "happy", 3200);
               }}
-              className="relative flex items-center text-left group min-w-0 h-15 pl-[clamp(78px,28vw,128px)] cursor-pointer"
+              aria-label="ask Elon"
+              className="absolute left-0 bottom-[-6px] z-20 w-[clamp(72px,26vw,124px)] h-[clamp(72px,26vw,124px)] flex items-end justify-center cursor-pointer transition-transform hover:scale-105 active:scale-95 focus:outline-none"
             >
-              {/* Mascot spanning upward into the gradient banner & ending flush at bottom edge of header row */}
-              <div
-                className={`pointer-events-none absolute left-0 bottom-0 w-[clamp(72px,26vw,124px)] h-[clamp(84px,31vw,136px)] flex items-end justify-center shrink-0 transition-transform duration-300 ${
-                  robotState === "happy" || robotState === "typing" || robotState === "success"
-                    ? "scale-[1.03] drop-shadow-[0_0_10px_rgba(45,212,191,0.35)]"
-                    : robotState === "concerned"
-                    ? "scale-[1.03] drop-shadow-[0_0_10px_rgba(245,158,11,0.4)]"
-                    : robotState === "speaking" || robotState === "listening"
-                    ? "scale-[1.03] drop-shadow-[0_0_12px_rgba(249,115,22,0.45)]"
-                    : "group-hover:scale-[1.03]"
-                }`}
-              >
-                {/* Soft subtle turquoise glow (#2DD4BF, low opacity) behind mascot */}
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-1.5 rounded-full bg-[#2DD4BF]/18 blur-md"
-                />
-                <img
-                  src="/brand/logo-mark.png?v=2"
-                  alt="ask Elon Logo"
-                  referrerPolicy="no-referrer"
-                  className="relative z-10 w-full h-full object-contain object-bottom select-none"
-                />
-                <span
-                  className={`z-20 absolute bottom-1 right-1 w-2.5 h-2.5 rounded-full border-2 border-white dark:border-[#141B23] ${
-                    !isOnline
-                      ? "bg-[var(--accent-orange)]"
-                      : robotState === "speaking" || robotState === "listening"
-                      ? "bg-[var(--accent-orange)] animate-ping"
-                      : "bg-[var(--accent-green)]"
-                  }`}
-                />
-              </div>
-
-              <div className="leading-tight min-w-0">
-                <div className="flex items-center gap-1.5 sm:gap-2">
-                  <span className="logo-ask-elon text-[15px] sm:text-lg whitespace-nowrap">
-                    <span className="part-ask">ask</span>
-                    <span className="part-elon">Elon</span>
-                  </span>
-                  <span className="badge-demo-pill shrink-0">DEMO</span>
-                </div>
-                <span
-                  className={`block text-[10px] font-medium truncate max-w-[116px] min-[390px]:max-w-[140px] sm:max-w-[200px] transition-colors ${
-                    robotState !== "idle"
-                      ? "text-[var(--accent-green)] font-semibold"
-                      : "text-[var(--text-secondary)]"
-                  }`}
-                >
-                  {robotStatusLabel}
-                </span>
-              </div>
+              <img
+                src="/brand/logo-mark.png?v=2"
+                alt="ask Elon"
+                draggable={false}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-contain drop-shadow-md select-none"
+              />
             </button>
           </Tooltip>
 
-          <Tooltip
-            side="bottom"
-            content={
-              locale === "pl"
-                ? "Menu główne i narzędzia"
-                : locale === "ro"
-                ? "Meniu principal și instrumente"
-                : "Main Menu & Legal Tools"
-            }
+          <button
+            type="button"
+            onClick={() => setActiveTab("chat")}
+            className="min-w-0 flex flex-col items-start justify-center text-left cursor-pointer focus:outline-none"
           >
-            <button
-              onClick={() => setIsMenuDrawerOpen(true)}
-              className="w-8 h-8 min-[380px]:w-9 min-[380px]:h-9 sm:w-10 sm:h-10 rounded-xl bg-slate-100 dark:bg-[#1E2732] hover:bg-slate-200/80 dark:hover:bg-[#232E3C] border border-[var(--border-color)] flex items-center justify-center text-[var(--text-primary)] transition-colors shrink-0 cursor-pointer"
-              aria-label="Open menu"
-            >
-              <Menu className="w-4 h-4 sm:w-5 sm:h-5" />
-            </button>
-          </Tooltip>
+            <div className="flex items-center gap-1.5">
+              <span className="logo-ask-elon text-base sm:text-xl leading-none whitespace-nowrap">
+                <span className="part-ask">ask</span>
+                <span className="part-elon">Elon</span>
+              </span>
+            </div>
+            <span className="text-[11px] font-semibold text-[var(--text-secondary)] truncate max-w-[140px] sm:max-w-[200px] leading-tight mt-0.5">
+              {t("aiAssistant")}
+            </span>
+          </button>
         </div>
 
-        {/* Center: Desktop Segmented Workspace Switcher */}
+        {/* Center: Desktop Workspace Switcher (lg+) */}
         <nav
           aria-label="Workspace Navigation"
           className="hidden lg:flex items-center bg-slate-100 dark:bg-[#131B2E] p-1 rounded-xl border border-slate-200/80 dark:border-white/10"
@@ -360,8 +305,9 @@ export const Header: React.FC = () => {
             return (
               <Tooltip key={item.id} side="bottom" content={item.tooltip}>
                 <button
+                  type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap cursor-pointer ${
                     isActive
                       ? "bg-[#0F766E] text-white dark:bg-[#2DD4BF] dark:text-[#141B23] shadow-xs"
                       : "text-slate-600 dark:text-[#94A3B8] hover:text-slate-900 dark:hover:text-[#F1F5F9]"
@@ -386,9 +332,10 @@ export const Header: React.FC = () => {
           })}
         </nav>
 
-        {/* Right: Quick Utilities, PWA Install, Theme Switcher & Compact Flag Language Selector */}
-        <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+        {/* Right: Utilities */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <PWAInstallButton locale={locale} compact />
+
           {/* Messages / Notifications Bell */}
           <Tooltip
             side="bottom"
@@ -399,31 +346,23 @@ export const Header: React.FC = () => {
                 ? "Mesaje și alerte sistem"
                 : "Messages & System Alerts"
             }
-            hint={
-              unreadCount > 0
-                ? locale === "pl"
-                  ? `Nieprzeczytane: ${unreadCount}`
-                  : locale === "ro"
-                  ? `Necitite: ${unreadCount}`
-                  : `Unread: ${unreadCount}`
-                : undefined
-            }
           >
             <button
+              type="button"
               onClick={() => setIsMessagesModalOpen(true)}
               className="relative w-8 h-8 min-[380px]:w-9 min-[380px]:h-9 rounded-xl bg-slate-100 dark:bg-[#131B2E] hover:bg-slate-200/80 dark:hover:bg-[#1A243B] border border-slate-200/80 dark:border-white/10 flex items-center justify-center text-slate-700 dark:text-[#F1F5F9] transition-colors shrink-0 cursor-pointer"
               aria-label="Messages"
             >
               <Bell className="w-4 h-4" />
               {unreadCount > 0 && (
-                <span className="absolute -top-1 -right-1 w-4 h-4 bg-[#D97724] text-white text-[10px] font-bold rounded-full flex items-center justify-center tabular-nums">
+                <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 bg-[#D97724] text-white text-[10px] font-bold rounded-full flex items-center justify-center tabular-nums leading-none">
                   {unreadCount}
                 </span>
               )}
             </button>
           </Tooltip>
 
-          {/* Theme Switcher Button (Dark / High-Contrast Light) */}
+          {/* Theme Switcher Button */}
           <Tooltip
             side="bottom"
             content={
@@ -441,21 +380,22 @@ export const Header: React.FC = () => {
             }
           >
             <button
+              type="button"
               onClick={toggleThemeMode}
-              className="h-8 min-[380px]:h-9 px-2 sm:px-2.5 rounded-xl bg-slate-100 dark:bg-[#131B2E] hover:bg-slate-200/80 dark:hover:bg-[#1A243B] border border-slate-200/80 dark:border-white/10 flex items-center gap-1.5 text-slate-700 dark:text-[#F1F5F9] transition-colors shrink-0 cursor-pointer"
-              aria-label="Toggle color theme"
+              className="h-8 min-[380px]:h-9 px-2 min-[380px]:px-2.5 rounded-xl bg-slate-100 dark:bg-[#131B2E] hover:bg-slate-200/80 dark:hover:bg-[#1A243B] border border-slate-200/80 dark:border-white/10 flex items-center gap-1.5 text-slate-700 dark:text-[#F1F5F9] transition-colors shrink-0 cursor-pointer"
+              aria-label="Toggle theme"
             >
               {themeMode === "dark" ? (
                 <>
-                  <Sun className="w-4 h-4 text-[#D97724]" />
-                  <span className="hidden md:inline text-[11px] font-semibold whitespace-nowrap">
+                  <Sun className="w-4 h-4 text-[#D97724] shrink-0" />
+                  <span className="hidden xl:inline text-[11px] font-semibold">
                     {locale === "pl" ? "Jasny" : locale === "ro" ? "Luminos" : "Light"}
                   </span>
                 </>
               ) : (
                 <>
-                  <Moon className="w-4 h-4 text-[#1D6852]" />
-                  <span className="hidden md:inline text-[11px] font-semibold whitespace-nowrap">
+                  <Moon className="w-4 h-4 text-[#1D6852] shrink-0" />
+                  <span className="hidden xl:inline text-[11px] font-semibold">
                     {locale === "pl" ? "Ciemny" : locale === "ro" ? "Întunecat" : "Dark"}
                   </span>
                 </>
@@ -463,7 +403,7 @@ export const Header: React.FC = () => {
             </button>
           </Tooltip>
 
-          {/* Compact Flag-Only Language Switcher (Shows only active country flag; click to expand choices) */}
+          {/* Compact Flag Language Switcher */}
           <div ref={langMenuRef} className="relative shrink-0">
             <Tooltip
               side="bottom"
@@ -479,31 +419,31 @@ export const Header: React.FC = () => {
             >
               <button
                 type="button"
-                onClick={() => setIsLangMenuOpen((prev) => !prev)}
+                onClick={() => {
+                  setIsAccountMenuOpen(false);
+                  setIsLangMenuOpen((prev) => !prev);
+                }}
                 aria-haspopup="listbox"
                 aria-expanded={isLangMenuOpen}
-                aria-label={
-                  locale === "pl"
-                    ? `Wybrany język: ${currentLocaleItem.name}. Kliknij, aby zmienić język`
-                    : locale === "ro"
-                    ? `Limbă selectată: ${currentLocaleItem.name}. Click pentru a schimba`
-                    : `Selected language: ${currentLocaleItem.name}. Click to change language`
-                }
-                className={`w-8 h-8 min-[380px]:w-9 min-[380px]:h-9 rounded-xl bg-slate-100 dark:bg-[#131B2E] hover:bg-slate-200/80 dark:hover:bg-[#1A243B] border flex items-center justify-center transition-all cursor-pointer ${
+                aria-label={`Language: ${currentLocaleItem.name}`}
+                className={`w-8 h-8 min-[380px]:w-9 min-[380px]:h-9 rounded-xl bg-slate-100 dark:bg-[#131B2E] hover:bg-slate-200/80 dark:hover:bg-[#1A243B] border flex items-center justify-center transition-all shrink-0 cursor-pointer ${
                   isLangMenuOpen
                     ? "border-[#0D9488] dark:border-[#2DD4BF] ring-2 ring-[#2DD4BF]/30"
                     : "border-slate-200/80 dark:border-white/10"
                 }`}
               >
-                <CountryFlagSvg code={currentLocaleItem.code} className="w-5 h-3.5 rounded-[3px] shadow-2xs ring-1 ring-black/15 dark:ring-white/20" />
+                <CountryFlagSvg
+                  code={currentLocaleItem.code}
+                  className="w-5 h-3.5 rounded-[3px] shadow-2xs ring-1 ring-black/15 dark:ring-white/20"
+                />
               </button>
             </Tooltip>
 
             {isLangMenuOpen && (
               <div
                 role="listbox"
-                aria-label={locale === "pl" ? "Wybierz język" : locale === "ro" ? "Selectează limba" : "Select language"}
-                className="absolute right-0 mt-2 w-44 rounded-xl bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-white/15 shadow-xl p-1.5 z-50 space-y-0.5"
+                aria-label="Select language"
+                className="absolute right-0 top-full mt-2 w-44 rounded-xl bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-white/15 shadow-xl p-1.5 z-50 space-y-0.5"
               >
                 {locales.map((l) => {
                   const isSelected = locale === l.code;
@@ -546,11 +486,14 @@ export const Header: React.FC = () => {
               >
                 <button
                   type="button"
-                  onClick={() => setIsAccountMenuOpen((prev) => !prev)}
+                  onClick={() => {
+                    setIsLangMenuOpen(false);
+                    setIsAccountMenuOpen((prev) => !prev);
+                  }}
                   aria-haspopup="menu"
                   aria-expanded={isAccountMenuOpen}
                   aria-label="Account menu"
-                  className={`w-8 h-8 min-[380px]:w-9 min-[380px]:h-9 rounded-xl overflow-hidden border flex items-center justify-center transition-all cursor-pointer ${
+                  className={`w-8 h-8 min-[380px]:w-9 min-[380px]:h-9 rounded-xl overflow-hidden border flex items-center justify-center transition-all shrink-0 cursor-pointer ${
                     isAccountMenuOpen
                       ? "border-[#0D9488] dark:border-[#2DD4BF] ring-2 ring-[#2DD4BF]/30"
                       : "border-slate-200/80 dark:border-white/15 bg-[#0F766E] text-white"
@@ -573,7 +516,7 @@ export const Header: React.FC = () => {
                 <div
                   role="menu"
                   aria-label="Google account options"
-                  className="absolute right-0 mt-2 w-56 rounded-xl bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-white/15 shadow-xl p-1.5 z-50 space-y-1"
+                  className="absolute right-0 top-full mt-2 w-56 rounded-xl bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-white/15 shadow-xl p-1.5 z-50 space-y-1"
                 >
                   <div className="px-2.5 py-2 border-b border-slate-100 dark:border-white/10">
                     <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
@@ -620,6 +563,7 @@ export const Header: React.FC = () => {
                     role="menuitem"
                     onClick={async () => {
                       setIsAccountMenuOpen(false);
+                      logoutAndClearDevice();
                       await signOutGoogle();
                     }}
                     className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold text-red-600 dark:text-[#F87171] hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors cursor-pointer"
@@ -637,18 +581,28 @@ export const Header: React.FC = () => {
               )}
             </div>
           )}
-        </div>
-      </div>
 
-      {/* Compact Demo Mode Info Strip */}
-      <div className="bg-transparent px-3 py-0.5 text-center">
-        <p className="text-[11px] font-medium text-[var(--text-secondary)] tracking-wide truncate">
-          {locale === "pl"
-            ? "Wersja demo – przykładowe dane • Twoje rozmowy pozostają prywatne w tej przeglądarce"
-            : locale === "ro"
-            ? "Versiune demo – date exemplificative • Conversațiile rămân private în browser"
-            : "Demo version – sample data • Your chats stay private in this browser"}
-        </p>
+          {/* Main Menu Drawer Button */}
+          <Tooltip
+            side="bottom"
+            content={
+              locale === "pl"
+                ? "Menu główne i narzędzia"
+                : locale === "ro"
+                ? "Meniu principal și instrumente"
+                : "Main Menu & Legal Tools"
+            }
+          >
+            <button
+              type="button"
+              onClick={() => setIsMenuDrawerOpen(true)}
+              className="w-8 h-8 min-[380px]:w-9 min-[380px]:h-9 rounded-xl bg-slate-100 dark:bg-[#1E2732] hover:bg-slate-200/80 dark:hover:bg-[#232E3C] border border-[var(--border-color)] flex items-center justify-center text-[var(--text-primary)] transition-colors shrink-0 cursor-pointer"
+              aria-label="Open menu"
+            >
+              <Menu className="w-4 h-4 sm:w-5 sm:h-5" />
+            </button>
+          </Tooltip>
+        </div>
       </div>
 
       {/* Persistent Offline / Reconnecting Banner */}
@@ -700,6 +654,7 @@ export const Header: React.FC = () => {
                   }
                 >
                   <button
+                    type="button"
                     onClick={() => setIsSimulatedOffline(false)}
                     className="px-3 py-1.5 rounded-lg bg-[#1D6852] hover:bg-[#258066] text-white text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
                   >
@@ -719,6 +674,7 @@ export const Header: React.FC = () => {
                 }
               >
                 <button
+                  type="button"
                   onClick={() => checkConnectionNow()}
                   className="px-3 py-1.5 rounded-lg bg-[#1A243B] hover:bg-[#1E2942] border border-white/15 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
                 >

@@ -50,11 +50,11 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
       <button
         type="button"
         onClick={handleInstallClick}
-        className="h-8 min-[380px]:h-9 px-2 sm:px-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] dark:bg-[#2DD4BF] dark:hover:bg-[#14B8A6] text-white dark:text-[#141B23] flex items-center gap-1.5 text-[11px] font-bold transition-colors shrink-0 cursor-pointer"
+        className="h-8 min-[380px]:h-9 px-2 min-[380px]:px-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] dark:bg-[#2DD4BF] dark:hover:bg-[#14B8A6] text-white dark:text-[#141B23] flex items-center gap-1.5 text-[11px] font-bold transition-colors shrink-0 cursor-pointer"
         aria-label={installLabel}
       >
         <Download className="w-3.5 h-3.5 shrink-0" />
-        <span className="hidden md:inline whitespace-nowrap">{installShortLabel}</span>
+        <span className="hidden sm:inline whitespace-nowrap">{installShortLabel}</span>
       </button>
     ) : (
       <button
@@ -86,11 +86,11 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           <button
             type="button"
             onClick={() => setShowIOSGuide(true)}
-            className="h-8 min-[380px]:h-9 px-2 sm:px-2.5 rounded-xl bg-slate-100 dark:bg-[#131B2E] hover:bg-slate-200/80 dark:hover:bg-[#1A243B] border border-slate-200/80 dark:border-white/10 flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 dark:text-[#F1F5F9] transition-colors shrink-0 cursor-pointer"
+            className="h-8 min-[380px]:h-9 px-2 min-[380px]:px-2.5 rounded-xl bg-slate-100 dark:bg-[#131B2E] hover:bg-slate-200/80 dark:hover:bg-[#1A243B] border border-slate-200/80 dark:border-white/10 flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 dark:text-[#F1F5F9] transition-colors shrink-0 cursor-pointer"
             aria-label={iosLabel}
           >
             <Download className="w-3.5 h-3.5 text-[#0F766E] dark:text-[#2DD4BF] shrink-0" />
-            <span className="hidden md:inline whitespace-nowrap">{installShortLabel}</span>
+            <span className="hidden sm:inline whitespace-nowrap">{installShortLabel}</span>
           </button>
         ) : (
           <button
