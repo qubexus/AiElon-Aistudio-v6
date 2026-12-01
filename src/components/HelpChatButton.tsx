@@ -26,7 +26,6 @@ export const HelpChatButton: React.FC<HelpChatButtonProps> = ({
     isVoicePreferencesModalOpen,
     isLegalDictionaryModalOpen,
     isQuickSearchModalOpen,
-    isMarketingPopupVisible,
   } = useApp();
 
   const [isInputFocused, setIsInputFocused] = useState(false);
@@ -78,8 +77,7 @@ export const HelpChatButton: React.FC<HelpChatButtonProps> = ({
     isSentLettersModalOpen ||
     isVoicePreferencesModalOpen ||
     isLegalDictionaryModalOpen ||
-    isQuickSearchModalOpen ||
-    isMarketingPopupVisible;
+    isQuickSearchModalOpen;
 
   if (anyOverlayOpen || isInputFocused) {
     return null;

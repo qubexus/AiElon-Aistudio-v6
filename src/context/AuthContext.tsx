@@ -24,6 +24,7 @@ import {
 import { Locale } from "../types";
 import { getTranslation } from "../i18n/translations";
 import { getCurrentStoredUid, loadLocale, resetLocalSession } from "../services/storageService";
+import { trackSessionEvent } from "../services/activityTracker";
 
 export interface GoogleRegisterOptions {
   displayName?: string;
@@ -60,6 +61,8 @@ interface AuthContextType {
   firebaseUser: FirebaseUser | null;
   accountDoc: FirestoreUserAccount | null;
   accountDocSynced: boolean;
+  serverIsAdmin: boolean;
+  adminChecked: boolean;
   authReady: boolean;
   authLoading: boolean;
   authError: string | null;
@@ -170,6 +173,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [accountDoc, setAccountDoc] = useState<FirestoreUserAccount | null>(null);
   const [accountDocSynced, setAccountDocSynced] = useState(false);
+  const [serverIsAdmin, setServerIsAdmin] = useState(false);
+  const [adminChecked, setAdminChecked] = useState(false);
   const [authReady, setAuthReady] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -288,6 +293,72 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       unsubscribe();
     };
   }, [buildFallbackAccount]);
+
+  // Step 3.2: On login, verify admin status with server (/api/admin/me triggers setCustomUserClaims admin=true for jocobisun@gmail.com)
+  // and refresh Firebase ID token so the new custom claim is active immediately.
+  useEffect(() => {
+    if (!firebaseUser) {
+      setServerIsAdmin(false);
+      setAdminChecked(true);
+      return;
+    }
+
+    let cancelled = false;
+    setAdminChecked(false);
+
+    (async () => {
+      try {
+        const idToken = await firebaseUser.getIdToken();
+        const resp = await fetch("/api/admin/me", {
+          headers: { Authorization: `Bearer ${idToken}` },
+          cache: "no-store",
+        });
+
+        if (resp.status === 403) {
+          const errData = await resp.json().catch(() => ({}));
+          if (errData?.error === "ACCOUNT_DISABLED") {
+            if (!cancelled) {
+              setServerIsAdmin(false);
+              setAdminChecked(true);
+              setAuthError(getTranslation("authErrUserDisabled", loadLocale()));
+            }
+            await signOut(auth).catch(() => {});
+            return;
+          }
+        }
+
+        const data = await resp.json().catch(() => ({ isAdmin: false }));
+        const isAdmin = Boolean(data?.isAdmin);
+        if (!cancelled) {
+          setServerIsAdmin(isAdmin);
+          setAdminChecked(true);
+        }
+
+        if (isAdmin) {
+          const tokenResult = await firebaseUser.getIdTokenResult();
+          if (tokenResult?.claims?.admin !== true) {
+            await firebaseUser.getIdToken(true);
+          }
+        }
+
+        // Step 3.9: Record session/login activity with UK time, IP, city, device
+        void trackSessionEvent(
+          "login",
+          loadLocale(),
+          firebaseUser.displayName || ""
+        );
+      } catch {
+        if (!cancelled) {
+          setServerIsAdmin(false);
+          setAdminChecked(true);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [firebaseUser]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -592,6 +663,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         firebaseUser,
         accountDoc,
         accountDocSynced,
+        serverIsAdmin,
+        adminChecked,
         authReady,
         authLoading,
         authError,

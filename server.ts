@@ -21,6 +21,10 @@ import {
   buildHelpSystemPrompt,
   detectContactAdminIntent,
 } from "./server/help/knowledge.ts";
+import {
+  registerAdminBackend,
+  evaluateAdminGrantOrSubscription,
+} from "./server/adminBackend.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -268,6 +272,7 @@ async function resolveExistingStripePriceId(
 interface FirebaseAppletConfig {
   projectId?: string;
   firestoreDatabaseId?: string;
+  apiKey?: string;
 }
 
 const VALID_FIREBASE_UID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -447,7 +452,20 @@ async function readSubscriptionRecord(uid: string): Promise<SubscriptionRecord |
       }
     }
   }
-  return subscriptionCacheByUid.get(uid) || null;
+  const cached = subscriptionCacheByUid.get(uid) || null;
+  const adminEval = evaluateAdminGrantOrSubscription(uid, cached);
+  if (adminEval.active && adminEval.source === "admin_grant") {
+    return {
+      uid,
+      status: adminEval.status,
+      stripeCustomerId: cached?.stripeCustomerId || null,
+      stripeSubscriptionId: cached?.stripeSubscriptionId || null,
+      paidUntil: adminEval.paidUntil,
+      cancelAtPeriodEnd: false,
+      updatedAt: cached?.updatedAt || new Date().toISOString(),
+    };
+  }
+  return cached;
 }
 
 async function saveSubscriptionRecord(record: SubscriptionRecord): Promise<SubscriptionRecord> {
@@ -1764,6 +1782,26 @@ async function startServer() {
 
   app.use(express.json({ limit: "15mb" }));
 
+  // Mount Admin Panel & Backend API (requireAdmin, GET /api/admin/me, /api/admin/*, /api/popups/*, /api/activity/*, /api/storage/*)
+  const firebaseCfg = loadFirebaseAppletConfig();
+  const adminBackend = registerAdminBackend(app, {
+    getAdminAuth: () => {
+      const a = getFirebaseAdminAuth();
+      if (!a) throw new Error("Firebase Admin Auth unavailable");
+      return a;
+    },
+    getAdminFirestore: () => {
+      const db = getFirebaseAdminFirestore();
+      if (!db) throw new Error("Firebase Admin Firestore unavailable");
+      return db;
+    },
+    getStripe: () => getStripeClient().stripe,
+    isStripePermissionError: (err: unknown) => isFirestorePermissionError(err),
+    projectId: firebaseCfg.projectId || "",
+    databaseId: firebaseCfg.firestoreDatabaseId || "(default)",
+    firebaseWebApiKey: firebaseCfg.apiKey || "",
+  });
+
   // 0. Lightweight Health & Connectivity Probe Endpoint
   app.get("/api/health", (_req, res) => {
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
@@ -2138,6 +2176,12 @@ async function startServer() {
     }
 
     const active = isSubscriptionActive(record);
+    void adminBackend.logActivity(authUser.uid, "data_pull", {
+      category: "data_pull",
+      resource: "subscription_status",
+      kind: forceReconcile ? "refresh" : "initial_load",
+      email: authUser.email,
+    });
     res.json({
       active,
       status: record?.status || "none",
@@ -2246,12 +2290,17 @@ async function startServer() {
   app.post("/api/profile", handleSaveProfile);
 
   // 1. Server-side Gemini Chat Endpoint (Protected by Firebase Auth + Active Subscription 402 Gate)
-  app.post("/api/gemini/chat", requireFirebaseAuth, requireActiveSubscription, async (req, res) => {
+  app.post("/api/gemini/chat", requireFirebaseAuth, requireActiveSubscription, async (req: AuthenticatedRequest, res) => {
     try {
       const { prompt, history = [], locale = "pl", userContext } = req.body || {};
       if (!prompt || typeof prompt !== "string") {
         res.status(400).json({ error: "Missing prompt" });
         return;
+      }
+      if (req.authUser?.uid) {
+        void adminBackend.logActivity(req.authUser.uid, "chat_message_sent", {
+          email: req.authUser.email,
+        });
       }
 
       const ai = getAiClient();
@@ -2336,12 +2385,17 @@ Default profile language: ${langName}. Write the conversational explanation in $
   });
 
   // 1b. Server-side Gemini Streaming Chat Endpoint (SSE, Protected by 402 Gate)
-  app.post("/api/gemini/chat-stream", requireFirebaseAuth, requireActiveSubscription, async (req, res) => {
+  app.post("/api/gemini/chat-stream", requireFirebaseAuth, requireActiveSubscription, async (req: AuthenticatedRequest, res) => {
     try {
       const { prompt, history = [], locale = "pl", userContext } = req.body || {};
       if (!prompt || typeof prompt !== "string") {
         res.status(400).json({ error: "Missing prompt" });
         return;
+      }
+      if (req.authUser?.uid) {
+        void adminBackend.logActivity(req.authUser.uid, "chat_message_sent", {
+          email: req.authUser.email,
+        });
       }
 
       const ai = getAiClient();
@@ -2696,9 +2750,14 @@ Instructions:
   });
 
   // 3. Conversation Legal Summary Endpoint (Protected by 402 Gate)
-  app.post("/api/gemini/legal-summary", requireFirebaseAuth, requireActiveSubscription, async (req, res) => {
+  app.post("/api/gemini/legal-summary", requireFirebaseAuth, requireActiveSubscription, async (req: AuthenticatedRequest, res) => {
     try {
       const { messages = [], locale = "pl", userContext } = req.body || {};
+      if (req.authUser?.uid) {
+        void adminBackend.logActivity(req.authUser.uid, "document_generated", {
+          email: req.authUser.email,
+        });
+      }
       const ai = getAiClient();
       if (!ai || !Array.isArray(messages) || messages.length <= 1) {
         res.status(503).json({ error: "Fallback to instant client legal summary engine" });
@@ -2855,7 +2914,7 @@ Instructions:
   });
 
   // 4. Multimodal & Content-Based Document File-Type Detection & Auto-Tagging Endpoint (Protected by 402 Gate)
-  app.post("/api/gemini/detect-document-type", requireFirebaseAuth, requireActiveSubscription, async (req, res) => {
+  app.post("/api/gemini/detect-document-type", requireFirebaseAuth, requireActiveSubscription, async (req: AuthenticatedRequest, res) => {
     try {
       const {
         fileName = "document",
@@ -2872,6 +2931,11 @@ Instructions:
           error: "Missing document content (base64Data or extractedText required for content analysis).",
         });
         return;
+      }
+      if (req.authUser?.uid) {
+        void adminBackend.logActivity(req.authUser.uid, "file_uploaded", {
+          email: req.authUser.email,
+        });
       }
 
       const ai = getAiClient();
@@ -3598,7 +3662,7 @@ self.addEventListener("activate", (event) => {
     const stripeStatus = validateStripeConfig();
     if (stripeStatus.ready) {
       console.log(
-        `[Stripe Config] Ready (priceConfigured=${Boolean(stripeStatus.priceId)}, webhookSecretConfigured=${stripeStatus.webhookSecretConfigured}, appUrlConfigured=${Boolean(stripeStatus.appUrl)}).`
+        `[Stripe Config] LIVE mode enabled (priceConfigured=${Boolean(stripeStatus.priceId)}, webhookSecretConfigured=${stripeStatus.webhookSecretConfigured}, appUrlConfigured=${Boolean(stripeStatus.appUrl)}).`
       );
     }
   });

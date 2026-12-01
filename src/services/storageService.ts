@@ -12,10 +12,7 @@ import {
   RecentUnsavedChat,
   UnsavedChatIconType,
   ChatSessionTag,
-  AdminManagedUser,
   PromoCodeItem,
-  MarketingPopupConfig,
-  AdminChatDeliveryLog,
   ElonVoiceConfig,
   ThemeMode
 } from "../types";
@@ -27,9 +24,7 @@ import {
   initialNotes,
   initialBroadcastMessages,
   initialSentLetters,
-  initialAdminUsers,
-  initialPromoCodes,
-  initialMarketingPopupConfig
+  initialPromoCodes
 } from "../data/mockData";
 import { ensureSentLetterTagged } from "../data/legalTemplates";
 import { CASE_BOX_DOCS_STORAGE_KEY } from "../utils/caseBoxStorage";
@@ -52,10 +47,7 @@ export const STORAGE_KEYS = {
   CHAT_DRAFT: "ask_elon_chat_draft",
   LETTER_DRAFT: "ask_elon_letter_draft",
   RECENT_UNSAVED_CHATS: "ask_elon_recent_unsaved_chats",
-  ADMIN_USERS: "ask_elon_admin_users",
   PROMO_CODES: "ask_elon_promo_codes",
-  MARKETING_POPUP: "ask_elon_marketing_popup",
-  ADMIN_CHAT_LOGS: "ask_elon_admin_chat_logs",
   VOICE_CONFIG: "ask_elon_voice_config",
   THEME: "ask_elon_theme_mode"
 } as const;
@@ -738,29 +730,6 @@ export function upsertRecentUnsavedChat(
   return next;
 }
 
-export function loadAdminUsers(isAdmin: boolean = false, uid?: string | null): AdminManagedUser[] {
-  if (!isAdmin) return [];
-  const cleanUid = uid?.trim() || null;
-  if (cleanUid) {
-    try {
-      const raw = localStorage.getItem(getScopedStorageKey(STORAGE_KEYS.ADMIN_USERS, cleanUid));
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch {}
-  }
-  return initialAdminUsers;
-}
-
-export function saveAdminUsers(users: AdminManagedUser[], uid?: string | null, isAdmin: boolean = false): void {
-  const cleanUid = uid?.trim() || null;
-  if (!cleanUid || !isAdmin) return;
-  try {
-    localStorage.setItem(getScopedStorageKey(STORAGE_KEYS.ADMIN_USERS, cleanUid), JSON.stringify(users));
-  } catch {}
-}
-
 export function loadPromoCodes(uid?: string | null): PromoCodeItem[] {
   const cleanUid = uid?.trim() || null;
   if (cleanUid) {
@@ -780,49 +749,6 @@ export function savePromoCodes(codes: PromoCodeItem[], uid?: string | null): voi
   if (!cleanUid) return;
   try {
     localStorage.setItem(getScopedStorageKey(STORAGE_KEYS.PROMO_CODES, cleanUid), JSON.stringify(codes));
-  } catch {}
-}
-
-export function loadMarketingPopupConfig(uid?: string | null): MarketingPopupConfig {
-  const cleanUid = uid?.trim() || null;
-  if (cleanUid) {
-    try {
-      const raw = localStorage.getItem(getScopedStorageKey(STORAGE_KEYS.MARKETING_POPUP, cleanUid));
-      if (raw) {
-        return { ...initialMarketingPopupConfig, ...JSON.parse(raw) };
-      }
-    } catch {}
-  }
-  return initialMarketingPopupConfig;
-}
-
-export function saveMarketingPopupConfig(config: MarketingPopupConfig, uid?: string | null): void {
-  const cleanUid = uid?.trim() || null;
-  if (!cleanUid) return;
-  try {
-    localStorage.setItem(getScopedStorageKey(STORAGE_KEYS.MARKETING_POPUP, cleanUid), JSON.stringify(config));
-  } catch {}
-}
-
-export function loadAdminChatDeliveryLogs(isAdmin: boolean = false, uid?: string | null): AdminChatDeliveryLog[] {
-  if (!isAdmin) return [];
-  const cleanUid = uid?.trim() || null;
-  if (!cleanUid) return [];
-  try {
-    const raw = localStorage.getItem(getScopedStorageKey(STORAGE_KEYS.ADMIN_CHAT_LOGS, cleanUid));
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed;
-    }
-  } catch {}
-  return [];
-}
-
-export function saveAdminChatDeliveryLogs(logs: AdminChatDeliveryLog[], uid?: string | null, isAdmin: boolean = false): void {
-  const cleanUid = uid?.trim() || null;
-  if (!cleanUid || !isAdmin) return;
-  try {
-    localStorage.setItem(getScopedStorageKey(STORAGE_KEYS.ADMIN_CHAT_LOGS, cleanUid), JSON.stringify(logs));
   } catch {}
 }
 

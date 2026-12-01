@@ -16,10 +16,7 @@ import {
   SavedLetterDraft,
   RecentUnsavedChat,
   ChatSessionTag,
-  AdminManagedUser,
   PromoCodeItem,
-  MarketingPopupConfig,
-  AdminChatDeliveryLog,
   PendingSyncAction,
   OfflineSettingsConfig,
   ElonVoiceConfig,
@@ -43,6 +40,7 @@ import {
 } from "../services/pwaOfflineCache";
 import { askElonAIStream } from "../services/geminiService";
 import { getTranslation } from "../i18n/translations";
+import { trackDataPull, trackUserAction } from "../services/activityTracker";
 import { buildEmptyChatGreeting, isValidLocale } from "../utils/chatGreeting";
 import { analyzeAiResponseSentiment } from "../components/AskElonShieldLogo";
 import { useAuth } from "./AuthContext";
@@ -243,15 +241,7 @@ interface AppContextType {
   toastMessage: string | null;
   showToast: (msg: string) => void;
 
-  // Admin Hub & Marketing
-  adminUsers: AdminManagedUser[];
-  updateAdminUser: (userId: string, updates: Partial<AdminManagedUser>) => void;
-  resetAdminUserPassword: (userId: string) => {
-    token: string;
-    resetLink: string;
-    tempPassword: string;
-    email: string;
-  };
+  // Promo codes validation
   promoCodes: PromoCodeItem[];
   addPromoCode: (item: Omit<PromoCodeItem, "id" | "usedCount" | "createdAt">) => void;
   removePromoCode: (id: string) => void;
@@ -267,17 +257,6 @@ interface AppContextType {
     discountedPrice?: number;
     errorReason?: string;
   };
-  marketingPopupConfig: MarketingPopupConfig;
-  updateMarketingPopupConfig: (updates: Partial<MarketingPopupConfig>) => void;
-  isMarketingPopupVisible: boolean;
-  setIsMarketingPopupVisible: (visible: boolean) => void;
-  adminChatDeliveryLogs: AdminChatDeliveryLog[];
-  sendAdminSystemChatMessage: (payload: {
-    targetType: "broadcast" | "direct";
-    targetUserId?: string;
-    title: string;
-    message: string;
-  }) => void;
 
   // Global reset & clean logout
   logoutAndClearDevice: () => void;
@@ -287,7 +266,7 @@ interface AppContextType {
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export function AppProvider({ children }: { children: ReactNode }) {
-  const { firebaseUser, accountDoc, accountDocSynced, authReady, updateAccountProfile } = useAuth();
+  const { firebaseUser, accountDoc, accountDocSynced, authReady, serverIsAdmin, updateAccountProfile } = useAuth();
   const currentUid = firebaseUser?.uid || null;
   const currentUidRef = useRef<string | null>(currentUid);
   currentUidRef.current = currentUid;
@@ -302,6 +281,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setLastNonChatTab(tab);
     }
     setActiveTabState(tab);
+    if (currentUidRef.current) {
+      if (tab === "cases") trackDataPull("cases", "refresh");
+      else if (tab === "templates") trackDataPull("letters", "refresh");
+      else if (tab === "forum") trackDataPull("forum", "refresh");
+      else if (tab === "profile") trackDataPull("profile", "refresh");
+      else if (tab === "chat") trackDataPull("chat_history", "refresh");
+    }
   }, []);
   const closeChat = useCallback(() => {
     setActiveTabState(lastNonChatTab);
@@ -422,14 +408,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // Admin Hub & Marketing State (empty for regular users; loaded only for admin role)
-  const [adminUsers, setAdminUsersState] = useState<AdminManagedUser[]>([]);
   const [promoCodes, setPromoCodesState] = useState<PromoCodeItem[]>(() => storage.loadPromoCodes(null));
-  const [marketingPopupConfig, setMarketingPopupConfigState] = useState<MarketingPopupConfig>(() =>
-    storage.loadMarketingPopupConfig(null)
-  );
-  const [isMarketingPopupVisible, setIsMarketingPopupVisible] = useState<boolean>(false);
-  const [adminChatDeliveryLogs, setAdminChatDeliveryLogsState] = useState<AdminChatDeliveryLog[]>([]);
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isFlushingQueueRef = useRef<boolean>(false);
@@ -459,9 +438,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setChatMessagesState([buildGreetingMessage(activeLocale, targetUid)]);
       setForumPostsState(storage.loadForumPosts(null));
       setVoiceConfigState(storage.defaultVoiceConfig);
-      setAdminUsersState([]);
-      setAdminChatDeliveryLogsState([]);
-      setIsMarketingPopupVisible(false);
       setActiveTabState("chat");
       setIsNewCaseModalOpen(false);
       setIsNewPostModalOpen(false);
@@ -680,11 +656,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setForumPostsState(storage.loadForumPosts(currentUid));
       setVoiceConfigState(storage.loadVoiceConfig(currentUid));
       setPromoCodesState(storage.loadPromoCodes(currentUid));
-      setMarketingPopupConfigState(storage.loadMarketingPopupConfig(currentUid));
-
-      const isAdminUser = nextProfile.role === "admin";
-      setAdminUsersState(storage.loadAdminUsers(isAdminUser, currentUid));
-      setAdminChatDeliveryLogsState(storage.loadAdminChatDeliveryLogs(isAdminUser, currentUid));
 
       // Load UID-scoped offline queue only if present
       try {
@@ -708,6 +679,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const greeting = buildGreetingMessage(resolvedLocale, currentUid, nextProfile.fullName);
       setChatMessagesState([greeting]);
       setLoadedForUid(currentUid);
+
+      // Step 3.9: Report initial_load (or refresh on subsequent hydrations) for workspace resources
+      trackDataPull("profile");
+      trackDataPull("cases");
+      trackDataPull("documents");
+      trackDataPull("notes");
+      trackDataPull("letters");
+      trackDataPull("chat_history");
 
       // Warm the Workbox-aligned Cache Storage snapshot with History (never stale active chat messages)
       void cacheCriticalWorkspaceSnapshot(currentUid, {
@@ -761,7 +740,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         firebaseUser?.emailVerified && isBootstrappedAdminEmail(firebaseUser?.email)
       );
       const syncedRole: "user" | "admin" =
-        accountDoc?.role === "admin" || isVerifiedBootstrappedAdmin ? "admin" : "user";
+        serverIsAdmin || accountDoc?.role === "admin" || isVerifiedBootstrappedAdmin
+          ? "admin"
+          : "user";
       const syncedTermsAt = accountDoc?.acceptedTermsAt || prev.acceptedTermsAt;
 
       if (
@@ -791,20 +772,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         onboarded: true,
       };
     });
-
-    const isAdminNow =
-      accountDoc?.role === "admin" ||
-      Boolean(firebaseUser?.emailVerified && isBootstrappedAdminEmail(firebaseUser?.email));
-
-    if (isAdminNow) {
-      setAdminUsersState((prev) =>
-        prev.length > 0 ? prev : storage.loadAdminUsers(true, currentUid)
-      );
-      setAdminChatDeliveryLogsState((prev) =>
-        prev.length > 0 ? prev : storage.loadAdminChatDeliveryLogs(true, currentUid)
-      );
-    }
-  }, [currentUid, loadedForUid, firebaseUser, accountDoc]);
+  }, [currentUid, loadedForUid, firebaseUser, accountDoc, serverIsAdmin]);
 
   const t = useCallback((key: string) => getTranslation(key, locale), [locale]);
 
@@ -1455,28 +1423,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       updatedProfileSnapshot = next;
       if (uid) {
         storage.saveUserProfile(next, uid);
-        if (next.role === "admin") {
-          setAdminUsersState((prevUsers) => {
-            const updatedList = prevUsers.map((u) =>
-              u.id === next.id
-                ? {
-                    ...u,
-                    ...next,
-                    city: next.city || u.city || "",
-                    registeredAt: next.registeredAt || u.registeredAt || new Date().toISOString().slice(0, 10),
-                    free_access: Boolean(next.free_access ?? u.free_access),
-                    subscriptionStatus: next.free_access
-                      ? ("free_access" as const)
-                      : next.isPro
-                      ? ("active_pro" as const)
-                      : ("free" as const),
-                  }
-                : u
-            );
-            storage.saveAdminUsers(updatedList, uid, true);
-            return updatedList;
-          });
-        }
       }
 
       return next;
@@ -1520,18 +1466,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (uid) {
       storage.saveCases(updated, uid);
       safeSync(upsertUserCase(uid, created));
+      trackUserAction("case_created");
     }
     triggerHaptic("success");
-
-    if (uid && user.role === "admin") {
-      setAdminUsersState((prevUsers) => {
-        const nextList = prevUsers.map((u) =>
-          u.id === user.id ? { ...u, formalCasesCount: (u.formalCasesCount || 0) + 1 } : u
-        );
-        storage.saveAdminUsers(nextList, uid, true);
-        return nextList;
-      });
-    }
 
     if (!isOnline || !offlineSettings.backgroundSyncEnabled) {
       appendPendingSyncAction({
@@ -1709,6 +1646,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (uid) {
         storage.saveSentLetters(updated, uid);
         safeSync(upsertUserSentLetter(uid, newSent));
+        trackUserAction("letter_saved");
       }
       return updated;
     });
@@ -2032,6 +1970,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (uid) {
       storage.saveNotes(updated, uid);
       safeSync(upsertUserNote(uid, newNote));
+      trackUserAction("note_created");
     }
     if (!isOnline || !offlineSettings.backgroundSyncEnabled) {
       appendPendingSyncAction({
@@ -2101,22 +2040,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       safeSync(upsertUserChatMessage(uid, userMsg));
     }
     setIsChatLoading(true);
-
-    if (uid && user.role === "admin") {
-      setAdminUsersState((prevUsers) => {
-        const nextList = prevUsers.map((u) =>
-          u.id === user.id
-            ? {
-                ...u,
-                dailyQueriesCount: (u.dailyQueriesCount || 0) + 1,
-                chatQueriesCount: (u.chatQueriesCount || 0) + 1,
-              }
-            : u
-        );
-        storage.saveAdminUsers(nextList, uid, true);
-        return nextList;
-      });
-    }
 
     const assistantId = `msg_${Date.now() + 1}_${Math.random().toString(36).slice(2, 6)}`;
     const assistantTimestamp = new Date().toLocaleTimeString([], {
@@ -2791,83 +2714,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (uid) storage.saveBroadcastMessages(updated, uid);
   };
 
-  // Admin Hub: Update any user in the database (and sync active user if matching)
-  const updateAdminUser = (userId: string, updates: Partial<AdminManagedUser>) => {
-    const uid = currentUidRef.current;
-    setAdminUsersState((prev) => {
-      const nextList = prev.map((u) => {
-        if (u.id !== userId) return u;
-        const merged: AdminManagedUser = { ...u, ...updates };
-        if (updates.free_access !== undefined) {
-          merged.free_access = updates.free_access;
-          if (updates.free_access) {
-            merged.isPro = true;
-            merged.subscriptionStatus = "free_access";
-          } else if (merged.subscriptionStatus === "free_access") {
-            merged.subscriptionStatus = merged.isPro ? "active_pro" : "free";
-          }
-        }
-        if (updates.subscriptionStatus) {
-          merged.subscriptionStatus = updates.subscriptionStatus;
-          merged.isPro =
-            updates.subscriptionStatus === "active_pro" ||
-            updates.subscriptionStatus === "free_access";
-          merged.free_access = updates.subscriptionStatus === "free_access";
-        }
-        return merged;
-      });
-      if (uid && user.role === "admin") {
-        storage.saveAdminUsers(nextList, uid, true);
-      }
-
-      const updatedActive = nextList.find((u) => u.id === user.id);
-      if (updatedActive && userId === user.id) {
-        setUserState(updatedActive);
-        if (uid) storage.saveUserProfile(updatedActive, uid);
-      }
-
-      return nextList;
-    });
-    showToast("Zapisano zmiany profilu użytkownika w bazie!");
-  };
-
-  // Admin Hub: Generate secure password reset token & link for user
-  const resetAdminUserPassword = (userId: string) => {
-    const uid = currentUidRef.current;
-    const target = adminUsers.find((u) => u.id === userId);
-    const email = target?.email || "user@example.co.uk";
-    const randA = Math.random().toString(36).slice(2, 6).toUpperCase();
-    const randB = Math.random().toString(36).slice(2, 6).toUpperCase();
-    const token = `RST-${randA}-${randB}-${Date.now().toString(36).slice(-4).toUpperCase()}`;
-    const tempPassword = `Elon#${randA}${Math.floor(100 + Math.random() * 900)}`;
-    const resetLink = `https://ask-elon.co.uk/auth/reset-password?uid=${encodeURIComponent(
-      userId
-    )}&token=${encodeURIComponent(token)}`;
-    const nowStr = new Date().toLocaleString("pl-PL", {
-      day: "2-digit",
-      month: "2-digit",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-
-    setAdminUsersState((prev) => {
-      const nextList = prev.map((u) =>
-        u.id === userId
-          ? { ...u, lastPasswordResetToken: token, lastPasswordResetAt: nowStr }
-          : u
-      );
-      if (uid && user.role === "admin") {
-        storage.saveAdminUsers(nextList, uid, true);
-      }
-      return nextList;
-    });
-
-    showToast(`Wysłano link resetujący hasło na adres: ${email}`);
-    return { token, resetLink, tempPassword, email };
-  };
-
-  // Admin Hub: Promo Codes Management & Validation
+  // Promo Codes Management & Validation
   const addPromoCode = (item: Omit<PromoCodeItem, "id" | "usedCount" | "createdAt">) => {
     const uid = currentUidRef.current;
     const cleanCode = item.code.trim().toUpperCase();
@@ -2955,132 +2802,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       );
     }
     return res;
-  };
-
-  // Admin Hub: Marketing Pop-up Configurator
-  const updateMarketingPopupConfig = (updates: Partial<MarketingPopupConfig>) => {
-    const uid = currentUidRef.current;
-    setMarketingPopupConfigState((prev) => {
-      const next: MarketingPopupConfig = {
-        ...prev,
-        ...updates,
-        updatedAt: new Date().toLocaleString("pl-PL", {
-          day: "2-digit",
-          month: "2-digit",
-          year: "numeric",
-          hour: "2-digit",
-          minute: "2-digit",
-        }),
-      };
-      if (uid) storage.saveMarketingPopupConfig(next, uid);
-      return next;
-    });
-    showToast("Zapisano konfigurację pop-upa marketingowego!");
-  };
-
-  // Admin Hub: Broadcast / Direct Chat Message Delivery into Main Chat
-  const sendAdminSystemChatMessage = ({
-    targetType,
-    targetUserId,
-    title,
-    message,
-  }: {
-    targetType: "broadcast" | "direct";
-    targetUserId?: string;
-    title: string;
-    message: string;
-  }) => {
-    const uid = currentUidRef.current;
-    const cleanTitle = title.trim() || (targetType === "broadcast" ? "Ogłoszenie systemowe" : "Wiadomość od Administratora");
-    const cleanMsg = message.trim();
-    if (!cleanMsg) return;
-
-    const targetUser = targetUserId ? adminUsers.find((u) => u.id === targetUserId) : undefined;
-    const nowTime = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    const nowDateTime = new Date().toLocaleString("pl-PL", {
-      day: "2-digit",
-      month: "2-digit",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-
-    const logItem: AdminChatDeliveryLog = {
-      id: `adm_msg_${Date.now()}`,
-      targetType,
-      targetUserId: targetUser?.id,
-      targetUserName:
-        targetType === "broadcast"
-          ? "Wszyscy użytkownicy (Broadcast)"
-          : targetUser?.fullName || "Wybrany użytkownik",
-      title: cleanTitle,
-      message: cleanMsg,
-      sentAt: nowDateTime,
-    };
-    setAdminChatDeliveryLogsState((prev) => {
-      const next = [logItem, ...prev];
-      if (uid && user.role === "admin") {
-        storage.saveAdminChatDeliveryLogs(next, uid, true);
-      }
-      return next;
-    });
-
-    if (targetType === "broadcast" || targetUserId === user.id) {
-      const newBroadcast: BroadcastMessage = {
-        id: `bm_${Date.now()}`,
-        userId: uid || undefined,
-        title: cleanTitle,
-        content: cleanMsg,
-        date: new Date().toISOString().slice(0, 10),
-        unread: true,
-      };
-      setBroadcastMessagesState((prev) => {
-        const next = [newBroadcast, ...prev];
-        if (uid) storage.saveBroadcastMessages(next, uid);
-        return next;
-      });
-    }
-
-    const shouldDeliverToActiveChat =
-      targetType === "broadcast" || !targetUserId || targetUserId === user.id;
-
-    if (shouldDeliverToActiveChat) {
-      const formattedChatText =
-        targetType === "broadcast"
-          ? `📢 ${cleanTitle.toUpperCase()}\n\n${cleanMsg}`
-          : `🛡️ ${cleanTitle.toUpperCase()} (Dla: ${targetUser?.fullName || user.fullName})\n\n${cleanMsg}`;
-
-      const systemChatMsg: ChatMessage = {
-        id: `msg_sys_${Date.now()}`,
-        userId: uid || undefined,
-        role: "assistant",
-        text: formattedChatText,
-        timestamp: nowTime,
-        createdAtMs: Date.now(),
-        status: "sent",
-        isSystemBroadcast: true,
-        systemMessageType: targetType,
-        senderLabel:
-          targetType === "broadcast"
-            ? "SYSTEM BROADCAST · ADMIN HUB"
-            : `WIADOMOŚĆ BEZPOŚREDNIA (DIRECT) · ADMIN HUB → ${targetUser?.fullName || user.fullName}`,
-      };
-
-      setChatMessagesState((prev) => {
-        const next = [...prev, systemChatMsg];
-        if (uid) {
-          storage.saveChatHistory(next, uid);
-          safeSync(upsertUserChatMessage(uid, systemChatMsg));
-        }
-        return next;
-      });
-    }
-
-    showToast(
-      targetType === "broadcast"
-        ? "Wysłano komunikat Broadcast na główny czat wszystkich użytkowników!"
-        : `Wysłano wiadomość bezpośrednią na czat użytkownika: ${targetUser?.fullName || ""}!`
-    );
   };
 
   const logoutAndClearDevice = () => {
@@ -3219,20 +2940,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
         markMessagesRead,
         toastMessage,
         showToast,
-        adminUsers,
-        updateAdminUser,
-        resetAdminUserPassword,
         promoCodes,
         addPromoCode,
         removePromoCode,
         validatePromoCode,
         redeemPromoCode,
-        marketingPopupConfig,
-        updateMarketingPopupConfig,
-        isMarketingPopupVisible,
-        setIsMarketingPopupVisible,
-        adminChatDeliveryLogs,
-        sendAdminSystemChatMessage,
         logoutAndClearDevice,
         resetAll
       }}

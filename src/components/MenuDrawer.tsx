@@ -1,7 +1,12 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import { useApp } from "../context/AppContext";
 import { useAuth } from "../context/AuthContext";
 import { useSubscription } from "../context/SubscriptionContext";
+import {
+  adminApi,
+  formatBytesHuman,
+  UserStorageUsageResponse,
+} from "../services/adminApi";
 import {
   LegalTemplate,
   Locale,
@@ -157,8 +162,31 @@ export const MenuDrawer: React.FC = () => {
     syncPendingActionsNow,
     enqueueSampleOfflineAction,
   } = useApp();
-  const { signOutGoogle } = useAuth();
+  const { signOutGoogle, firebaseUser } = useAuth();
   const { subscriptionActive } = useSubscription();
+
+  const [storageUsage, setStorageUsage] = useState<UserStorageUsageResponse | null>(null);
+  const [storageLoading, setStorageLoading] = useState(false);
+
+  useEffect(() => {
+    if (!isMenuDrawerOpen || !firebaseUser) return;
+    let active = true;
+    setStorageLoading(true);
+    adminApi
+      .getUserStorageUsage()
+      .then((res) => {
+        if (active) setStorageUsage(res);
+      })
+      .catch(() => {
+        // Keep last known usage or clean 0 B fallback
+      })
+      .finally(() => {
+        if (active) setStorageLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isMenuDrawerOpen, firebaseUser, documents.length, sentLetters.length]);
 
   const [drawerTab, setDrawerTab] = useState<DrawerTabType>("menu");
   const [selectedElonTopic, setSelectedElonTopic] = useState<ElonTopicId>("ALL");
@@ -731,24 +759,69 @@ export const MenuDrawer: React.FC = () => {
     </div>
   );
 
-  // Storage Progress Widget (matching "Miejsce na pliki: 4,1 GB z 5 GB · 82%" from reference image)
-  const renderStorageQuotaBox = () => (
-    <div className="rounded-2xl bg-[#09213A] border border-[#D97724]/65 px-4 py-3 shadow-md">
-      <div className="flex items-center justify-between text-xs font-extrabold">
-        <div className="flex items-center gap-2 text-white">
-          <Cloud className="w-4 h-4 text-[#D97724] shrink-0" />
-          <span>Miejsce na pliki: 4,1 GB z 5 GB</span>
+  // Live Storage Progress Widget (backed by GET /api/storage/usage, 5 GB limit)
+  const renderStorageQuotaBox = () => {
+    const limitBytes = storageUsage?.limitBytes || 5 * 1024 * 1024 * 1024;
+    const usedBytes = storageUsage?.bytesUsed ?? 0;
+    const remainingBytes =
+      storageUsage?.remainingBytes ?? Math.max(0, limitBytes - usedBytes);
+    const pct = Math.min(
+      100,
+      Math.max(0, Math.round(storageUsage?.percentUsed ?? 0))
+    );
+    const usedLabel = formatBytesHuman(usedBytes);
+    const limitLabel = formatBytesHuman(limitBytes);
+    const remainingLabel = formatBytesHuman(remainingBytes);
+
+    const headingText =
+      locale === "pl"
+        ? `Miejsce na pliki: ${usedLabel} z ${limitLabel}`
+        : locale === "ro"
+        ? `Spațiu fișiere: ${usedLabel} din ${limitLabel}`
+        : `File storage: ${usedLabel} of ${limitLabel}`;
+
+    const remainingText = storageLoading && !storageUsage
+      ? locale === "pl"
+        ? "Sprawdzanie zajętości miejsca..."
+        : locale === "ro"
+        ? "Se verifică spațiul folosit..."
+        : "Checking storage usage..."
+      : locale === "pl"
+      ? `Zostało Ci ${remainingLabel} miejsca`
+      : locale === "ro"
+      ? `Ți-au rămas ${remainingLabel} disponibili`
+      : `${remainingLabel} remaining`;
+
+    const barColorClass =
+      pct >= 90
+        ? "from-[#DC2626] to-[#EF4444]"
+        : pct >= 70
+        ? "from-[#D97724] to-[#E08A3C]"
+        : "from-[#1D4F3C] to-[#2E8B67]";
+
+    return (
+      <div className="rounded-2xl bg-[#09213A] border border-[#D97724]/65 px-4 py-3 shadow-md">
+        <div className="flex items-center justify-between text-xs font-extrabold gap-2">
+          <div className="flex items-center gap-2 text-white min-w-0">
+            <Cloud className="w-4 h-4 text-[#D97724] shrink-0" />
+            <span className="truncate">{headingText}</span>
+          </div>
+          <span className="text-[#D97724] font-black font-mono tabular-nums shrink-0">
+            {pct}%
+          </span>
         </div>
-        <span className="text-[#D97724] font-black font-mono tabular-nums">82%</span>
-      </div>
 
-      <div className="w-full h-2.5 rounded-full bg-[#051221] overflow-hidden my-2 border border-white/5">
-        <div className="h-full w-[82%] rounded-full bg-gradient-to-r from-[#D97724] to-[#E08A3C]" />
-      </div>
+        <div className="w-full h-2.5 rounded-full bg-[#051221] overflow-hidden my-2 border border-white/5">
+          <div
+            className={`h-full rounded-full bg-gradient-to-r ${barColorClass} transition-all duration-300`}
+            style={{ width: `${Math.max(pct, usedBytes > 0 ? 2 : 0)}%` }}
+          />
+        </div>
 
-      <p className="text-xs font-bold text-[#DCE7F3]">Zostało Ci 921 MB miejsca</p>
-    </div>
-  );
+        <p className="text-xs font-bold text-[#DCE7F3]">{remainingText}</p>
+      </div>
+    );
+  };
 
   // Header Title & Icon depending on active drawer tab
   const getDrawerHeaderMeta = () => {

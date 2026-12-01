@@ -31,6 +31,7 @@ import { RegisterModal } from "./components/RegisterModal";
 import { Toast } from "./components/Toast";
 import { HelpChatButton } from "./components/HelpChatButton";
 import { HelpChatPanel } from "./components/HelpChatPanel";
+import { UserPopupModal } from "./components/UserPopupModal";
 
 const GlobalHelpChat: React.FC = () => {
   const [isHelpOpen, setIsHelpOpen] = useState(false);
@@ -152,6 +153,7 @@ const AppContent: React.FC = () => {
       <QuickSearchModal />
       <TermsPrivacyModal />
       <RegisterModal />
+      <UserPopupModal />
       <Toast />
     </div>
   );

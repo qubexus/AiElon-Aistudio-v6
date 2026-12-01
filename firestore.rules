@@ -606,7 +606,7 @@ service cloud.firestore {
     // Private User Account Profiles (PII protected: owner or admin read, admin list)
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdminToken() && resource.data.uid is string;
+      allow list: if isAdmin();
 
       allow create: if isSignedIn() &&
         isValidId(userId) &&

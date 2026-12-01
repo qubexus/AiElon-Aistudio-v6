@@ -2324,6 +2324,200 @@ export function registerAdminBackend(app: Express, deps: AdminBackendDeps) {
     });
   });
 
+  // 1.3 PATCH /api/admin/users/:uid — Unified user update (role, disabled in Firebase Auth, PRO grant/revoke, displayName)
+  app.patch('/api/admin/users/:uid', requireAdmin, async (req: Request, res: Response) => {
+    const caller = (req as Request & { caller: VerifiedCaller }).caller;
+    const targetUid = String(req.params.uid || '');
+    const targetUser = serverMirror.users[targetUid];
+    if (!targetUser) {
+      return res.status(404).json({ error: 'Użytkownik nie istnieje.' });
+    }
+
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const nowIso = new Date().toISOString();
+    const auditActions: string[] = [];
+    const auditDetails: Record<string, unknown> = {};
+
+    // 1. Role update
+    if (body.role !== undefined) {
+      const newRole: 'user' | 'admin' = body.role === 'admin' ? 'admin' : 'user';
+      if (targetUid === caller.uid && newRole !== 'admin') {
+        return res.status(400).json({ error: 'Nie możesz odebrać uprawnień administratora samemu sobie.' });
+      }
+      if (targetUser.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL && newRole !== 'admin') {
+        return res.status(400).json({ error: 'Nie można odebrać uprawnień głównemu administratorowi.' });
+      }
+      targetUser.role = newRole;
+      if (newRole === 'admin') {
+        serverMirror.admins[targetUid] = {
+          uid: targetUid,
+          email: targetUser.email,
+          grantedBy: caller.email,
+          grantedAt: nowIso,
+        };
+      } else {
+        delete serverMirror.admins[targetUid];
+      }
+      try {
+        const adminAuth = deps.getAdminAuth();
+        await adminAuth.setCustomUserClaims(targetUid, { admin: newRole === 'admin' });
+      } catch {
+        // Handled via serverMirror.admins in preview
+      }
+      try {
+        const db = deps.getAdminFirestore();
+        await db.collection('users').doc(targetUid).set({ role: newRole, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+        if (newRole === 'admin') {
+          await db.collection('admins').doc(targetUid).set(serverMirror.admins[targetUid]);
+        } else {
+          await db.collection('admins').doc(targetUid).delete();
+        }
+      } catch {
+        // Handled via serverMirror
+      }
+      auditActions.push(newRole === 'admin' ? 'role_granted_admin' : 'role_revoked_admin');
+      auditDetails.role = newRole;
+    }
+
+    // 2. Disable / Enable in Firebase Auth
+    if (typeof body.disabled === 'boolean') {
+      if (body.disabled && (targetUid === caller.uid || targetUser.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL)) {
+        return res.status(400).json({ error: 'Nie możesz zablokować własnego konta administratora.' });
+      }
+      targetUser.disabled = body.disabled;
+      try {
+        const adminAuth = deps.getAdminAuth();
+        await adminAuth.updateUser(targetUid, { disabled: body.disabled });
+        if (body.disabled) {
+          await adminAuth.revokeRefreshTokens(targetUid);
+        }
+      } catch {
+        // Enforced by serverMirror.users[uid].disabled
+      }
+      try {
+        const db = deps.getAdminFirestore();
+        await db.collection('users').doc(targetUid).set({ disabled: body.disabled, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+      } catch {
+        // Handled via serverMirror
+      }
+      auditActions.push(body.disabled ? 'user_disabled' : 'user_enabled');
+      auditDetails.disabled = body.disabled;
+    }
+
+    // 3. DisplayName update
+    if (typeof body.displayName === 'string' && body.displayName.trim()) {
+      const cleanName = body.displayName.trim().slice(0, 120);
+      targetUser.displayName = cleanName;
+      try {
+        const adminAuth = deps.getAdminAuth();
+        await adminAuth.updateUser(targetUid, { displayName: cleanName });
+      } catch {
+        // Handled via serverMirror
+      }
+      try {
+        const db = deps.getAdminFirestore();
+        await db.collection('users').doc(targetUid).set({ displayName: cleanName, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+      } catch {
+        // Handled via serverMirror
+      }
+      auditActions.push('user_display_name_updated');
+      auditDetails.displayName = cleanName;
+    }
+
+    // 4. PRO grant / revoke
+    if (body.proAction === 'grant') {
+      const reason = typeof body.grantReason === 'string' && body.grantReason.trim()
+        ? body.grantReason.trim().slice(0, 500)
+        : 'Przyznane przez administratora';
+      let paidUntil: string | null = null;
+      if (typeof body.paidUntil === 'string' && body.paidUntil.trim()) {
+        const parsed = new Date(body.paidUntil.trim());
+        if (!Number.isNaN(parsed.getTime())) paidUntil = parsed.toISOString();
+      } else if (typeof body.days === 'number' && body.days > 0) {
+        paidUntil = new Date(Date.now() + body.days * 24 * 3600 * 1000).toISOString();
+      }
+      const existingSub = serverMirror.subscriptions[targetUid];
+      const subRec: AdminSubscriptionInfo = {
+        uid: targetUid,
+        status: 'active',
+        source: 'admin_grant',
+        stripeCustomerId: existingSub?.stripeCustomerId || null,
+        stripeSubscriptionId: existingSub?.stripeSubscriptionId || null,
+        paidUntil,
+        cancelAtPeriodEnd: false,
+        grantedBy: caller.email,
+        grantedAt: nowIso,
+        grantReason: reason,
+        promoCode: null,
+        amountGbp: 0,
+        updatedAt: nowIso,
+      };
+      serverMirror.subscriptions[targetUid] = subRec;
+      try {
+        const db = deps.getAdminFirestore();
+        await db.collection('subscriptions').doc(targetUid).set(subRec, { merge: true });
+      } catch {
+        // Handled via serverMirror
+      }
+      auditActions.push('pro_granted');
+      auditDetails.paidUntil = paidUntil;
+      auditDetails.grantReason = reason;
+    } else if (body.proAction === 'revoke') {
+      const existingSub = serverMirror.subscriptions[targetUid];
+      const subRec: AdminSubscriptionInfo = {
+        uid: targetUid,
+        status: 'none',
+        source: 'none',
+        stripeCustomerId: existingSub?.stripeCustomerId || null,
+        stripeSubscriptionId: existingSub?.stripeSubscriptionId || null,
+        paidUntil: null,
+        cancelAtPeriodEnd: false,
+        grantedBy: null,
+        grantedAt: null,
+        grantReason: null,
+        promoCode: null,
+        amountGbp: 0,
+        updatedAt: nowIso,
+      };
+      serverMirror.subscriptions[targetUid] = subRec;
+      try {
+        const db = deps.getAdminFirestore();
+        await db.collection('subscriptions').doc(targetUid).set(subRec, { merge: true });
+      } catch {
+        // Handled via serverMirror
+      }
+      auditActions.push('pro_revoked');
+    }
+
+    targetUser.updatedAt = nowIso;
+    scheduleSaveMirror(true);
+
+    if (auditActions.length > 0) {
+      await logAdminAudit({
+        who: caller.email,
+        whoUid: caller.uid,
+        action: auditActions.join(','),
+        targetUid,
+        targetLabel: targetUser.email,
+        details: auditDetails,
+      });
+    }
+
+    const subEval = evaluateAdminGrantOrSubscription(targetUid, serverMirror.subscriptions[targetUid]);
+    return res.status(200).json({
+      ok: true,
+      user: {
+        ...targetUser,
+        proActive: subEval.active,
+        proStatus: subEval.status,
+        proSource: subEval.source,
+        proPaidUntil: subEval.paidUntil,
+        proGrantedBy: subEval.grantedBy,
+        proGrantReason: subEval.grantReason,
+      },
+    });
+  });
+
   // 1.3 PATCH /api/admin/users/:uid/role — Change role ("user" / "admin"); admin cannot revoke own role
   app.patch('/api/admin/users/:uid/role', requireAdmin, async (req: Request, res: Response) => {
     const caller = (req as Request & { caller: VerifiedCaller }).caller;
@@ -3744,6 +3938,50 @@ export function registerAdminBackend(app: Express, deps: AdminBackendDeps) {
     });
 
     return res.status(200).json({ ok: true, popup });
+  });
+
+  // 1.1.4 GET /api/admin/audit-logs — Read admin audit log entries (Firestore admin_audit_log + server mirror)
+  app.get('/api/admin/audit-logs', requireAdmin, async (req: Request, res: Response) => {
+    const limitParam = Math.min(500, Math.max(10, Number.parseInt(String(req.query.limit || '150'), 10) || 150));
+    const actionFilter = typeof req.query.action === 'string' && req.query.action !== 'all' ? req.query.action.trim() : '';
+
+    const mergedById = new Map<string, AdminAuditLogItem>();
+    for (const item of serverMirror.auditLogs) {
+      mergedById.set(item.id, item);
+    }
+
+    try {
+      const db = deps.getAdminFirestore();
+      const snap = await db.collection('admin_audit_log').orderBy('whenMs', 'desc').limit(limitParam).get();
+      for (const doc of snap.docs) {
+        const data = doc.data() as Partial<AdminAuditLogItem>;
+        if (data && typeof data.id === 'string') {
+          mergedById.set(data.id, {
+            id: data.id,
+            who: String(data.who || ''),
+            whoUid: String(data.whoUid || ''),
+            action: String(data.action || ''),
+            targetUid: data.targetUid ?? null,
+            targetLabel: data.targetLabel ?? null,
+            when: String(data.when || ''),
+            whenMs: Number(data.whenMs || 0),
+            details: (data.details as Record<string, unknown>) || {},
+          });
+        }
+      }
+    } catch {
+      // Fallback to serverMirror when Admin Firestore IAM is unavailable
+    }
+
+    let logs = Array.from(mergedById.values()).sort((a, b) => (b.whenMs || 0) - (a.whenMs || 0));
+    if (actionFilter) {
+      logs = logs.filter((l) => l.action.includes(actionFilter));
+    }
+
+    return res.status(200).json({
+      logs: logs.slice(0, limitParam),
+      total: logs.length,
+    });
   });
 
   return {
