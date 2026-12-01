@@ -14,6 +14,7 @@ import { classifySentLetter, renderTemplateLetter } from "../data/legalTemplates
 import { AskElonShieldLogo } from "./AskElonShieldLogo";
 import { LegalLetterFooter } from "./LegalLetterFooter";
 import { PWAInstallButton } from "./PWAInstallButton";
+import { SocialXLink } from "./SocialXLink";
 import { downloadLetterAsPDF } from "../utils/pdfGenerator";
 import {
   computeCaseDocumentProgress,
@@ -2085,6 +2086,11 @@ export const MenuDrawer: React.FC = () => {
                   </button>
                 ))}
               </div>
+            </div>
+
+            {/* Social X Profile Icon Link */}
+            <div className="pt-2 pb-1 border-t border-white/10 flex items-center justify-center">
+              <SocialXLink forceDarkSurface={true} />
             </div>
           </div>
         )}

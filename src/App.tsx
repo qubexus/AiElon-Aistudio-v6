@@ -29,6 +29,24 @@ import { QuickSearchModal } from "./components/QuickSearchModal";
 import { TermsPrivacyModal } from "./components/TermsPrivacyModal";
 import { RegisterModal } from "./components/RegisterModal";
 import { Toast } from "./components/Toast";
+import { HelpChatButton } from "./components/HelpChatButton";
+import { HelpChatPanel } from "./components/HelpChatPanel";
+
+const GlobalHelpChat: React.FC = () => {
+  const [isHelpOpen, setIsHelpOpen] = useState(false);
+  return (
+    <>
+      <HelpChatButton
+        isOpen={isHelpOpen}
+        onOpen={() => setIsHelpOpen(true)}
+      />
+      <HelpChatPanel
+        isOpen={isHelpOpen}
+        onClose={() => setIsHelpOpen(false)}
+      />
+    </>
+  );
+};
 
 const AppContent: React.FC = () => {
   const { activeTab, lastNonChatTab, t, isWorkspaceLoading, setIsTermsPrivacyModalOpen } = useApp();
@@ -146,9 +164,11 @@ export default function App() {
         <SubscriptionProvider>
           <AppProvider>
             <AppContent />
+            <GlobalHelpChat />
           </AppProvider>
         </SubscriptionProvider>
       </AuthProvider>
     </ErrorBoundary>
   );
 }
+

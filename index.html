@@ -42,20 +42,47 @@
         } catch (e) {}
         try {
           var host = window.location && window.location.hostname ? window.location.hostname : "";
-          var isDevOrigin = host === "localhost" || host === "127.0.0.1" || host.indexOf("ais-dev-") === 0;
-          if (isDevOrigin && "serviceWorker" in navigator && navigator.serviceWorker && typeof navigator.serviceWorker.getRegistrations === "function") {
-            navigator.serviceWorker.getRegistrations().then(function (regs) {
-              regs.forEach(function (reg) {
-                try { reg.unregister(); } catch (e) {}
-              });
-            }).catch(function () {});
+          var isPreviewOrigin =
+            host === "localhost" ||
+            host === "127.0.0.1" ||
+            host.indexOf("ais-dev-") === 0 ||
+            host.indexOf("ais-pre-") === 0;
+          if (isPreviewOrigin) {
+            if ("serviceWorker" in navigator && navigator.serviceWorker && typeof navigator.serviceWorker.getRegistrations === "function") {
+              navigator.serviceWorker.getRegistrations().then(function (regs) {
+                var hadRegs = regs && regs.length > 0;
+                Promise.all(
+                  regs.map(function (reg) {
+                    try { return reg.unregister(); } catch (e) { return Promise.resolve(false); }
+                  })
+                ).then(function () {
+                  if (hadRegs && navigator.serviceWorker.controller && !sessionStorage.getItem("ask_elon_sw_cleared")) {
+                    sessionStorage.setItem("ask_elon_sw_cleared", "1");
+                    window.location.reload();
+                  }
+                });
+              }).catch(function () {});
+            }
+            if ("caches" in window && window.caches && typeof window.caches.keys === "function") {
+              window.caches.keys().then(function (keys) {
+                keys.forEach(function (k) {
+                  if (k.indexOf("workbox-") === 0) {
+                    try { window.caches.delete(k); } catch (e) {}
+                  }
+                });
+              }).catch(function () {});
+            }
           }
         } catch (e) {}
       })();
     </script>
   </head>
   <body class="bg-[#F8FAFC] dark:bg-[#141B23] text-[#1E293B] dark:text-[#F1F5F9] antialiased min-h-screen selection:bg-[#2E6F57] selection:text-white">
-    <div id="root"></div>
+    <div id="root">
+      <div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;font-family:'Plus Jakarta Sans',system-ui,-apple-system,sans-serif;font-size:14px;font-weight:600;color:#94A3B8;">
+        <span>Loading Ask Elon...</span>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

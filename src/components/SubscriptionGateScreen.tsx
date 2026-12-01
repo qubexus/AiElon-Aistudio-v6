@@ -487,7 +487,7 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
         if (cancelled) return;
         setConfigError(
           err?.message ||
-            "Stripe TEST mode keys are not yet configured in server environment secrets."
+            "Stripe payment keys are not yet configured in server environment secrets."
         );
       } finally {
         if (!cancelled) {
@@ -619,10 +619,10 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
       planName: "Ask Elon PRO",
       pricePerMonth: "9.99 GBP / month",
       launchNote:
-        "Launch offer: first month 4.99 GBP for the first 50 customers (code ASKELON50)",
+        "Launch offer: first month 4.99 GBP for the first 50 customers (code START50)",
       dueTodayLabel: "Due today",
       promoLabel: "Promo code",
-      promoPlaceholder: "e.g. ASKELON50",
+      promoPlaceholder: "e.g. START50",
       applyBtn: "Apply",
       removePromoAria: "Remove promo code",
       promoApplied: (amt: string) => `First month ${amt}`,
@@ -633,7 +633,7 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
       termsPrefix: "By subscribing you agree to the ",
       termsLink: "Terms & Conditions (English version applies)",
       signOutBtn: "Sign out",
-      securityFooter: "Secured by Stripe Payment Element (TEST mode) · Card data never touches Ask Elon",
+      securityFooter: "Secured by Stripe Payment Element · Card data never touches Ask Elon",
       checkingTitle: "Checking payment…",
       checkingDesc:
         "Confirming your Ask Elon PRO subscription with Stripe. You will enter the app automatically in a moment.",
@@ -670,10 +670,10 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
       planName: "Ask Elon PRO",
       pricePerMonth: "9,99 GBP / miesiąc",
       launchNote:
-        "Oferta startowa: pierwszy miesiąc 4,99 GBP dla pierwszych 50 klientów (kod ASKELON50)",
+        "Oferta startowa: pierwszy miesiąc 4,99 GBP dla pierwszych 50 klientów (kod START50)",
       dueTodayLabel: "Do zapłaty dziś",
       promoLabel: "Kod promocyjny",
-      promoPlaceholder: "np. ASKELON50",
+      promoPlaceholder: "np. START50",
       applyBtn: "Zastosuj",
       removePromoAria: "Usuń kod promocyjny",
       promoApplied: (amt: string) => `Pierwszy miesiąc ${amt}`,
@@ -684,7 +684,7 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
       termsPrefix: "Kontynuując, akceptujesz ",
       termsLink: "Regulamin (obowiązuje wyłącznie wersja angielska)",
       signOutBtn: "Wyloguj",
-      securityFooter: "Płatność przez Stripe Payment Element (tryb TESTOWY) · Dane karty trafiają wyłącznie do Stripe",
+      securityFooter: "Płatność przez Stripe Payment Element · Dane karty trafiają wyłącznie do Stripe",
       checkingTitle: "Sprawdzamy płatność…",
       checkingDesc:
         "Potwierdzamy Twoją subskrypcję Ask Elon PRO w Stripe. Za chwilę automatycznie wejdziesz do aplikacji.",
@@ -721,10 +721,10 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
       planName: "Ask Elon PRO",
       pricePerMonth: "9,99 GBP / lună",
       launchNote:
-        "Ofertă de lansare: prima lună 4,99 GBP pentru primii 50 de clienți (cod ASKELON50)",
+        "Ofertă de lansare: prima lună 4,99 GBP pentru primii 50 de clienți (cod START50)",
       dueTodayLabel: "De plată azi",
       promoLabel: "Cod promoțional",
-      promoPlaceholder: "ex. ASKELON50",
+      promoPlaceholder: "ex. START50",
       applyBtn: "Aplică",
       removePromoAria: "Elimină codul promoțional",
       promoApplied: (amt: string) => `Prima lună ${amt}`,
@@ -735,7 +735,7 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
       termsPrefix: "Prin abonare accepți ",
       termsLink: "Termenii și condițiile (se aplică doar versiunea în engleză)",
       signOutBtn: "Deconectare",
-      securityFooter: "Securizat prin Stripe Payment Element (mod TEST) · Datele cardului merg exclusiv la Stripe",
+      securityFooter: "Securizat prin Stripe Payment Element · Datele cardului merg exclusiv la Stripe",
       checkingTitle: "Verificăm plata…",
       checkingDesc:
         "Confirmăm abonamentul tău Ask Elon PRO cu Stripe. Vei intra automat în aplicație în câteva secunde.",

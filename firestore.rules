@@ -392,6 +392,125 @@ service cloud.firestore {
       data.messageCount is number && data.messageCount >= 0 && data.messageCount <= 200;
     }
 
+    // Validation blueprint: SubscriptionRecord (/subscriptions/{userId})
+    function isValidSubscriptionRecord(data) {
+      return data.keys().hasAll([
+        'status',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'status',
+        'stripeCustomerId',
+        'stripeSubscriptionId',
+        'paidUntil',
+        'cancelAtPeriodEnd',
+        'updatedAt'
+      ]) &&
+      data.status is string &&
+      data.status in ['active', 'trialing', 'past_due', 'canceled', 'unpaid', 'incomplete', 'incomplete_expired', 'paused', 'none'] &&
+      (!('stripeCustomerId' in data) || data.stripeCustomerId == null || (data.stripeCustomerId is string && data.stripeCustomerId.size() <= 128)) &&
+      (!('stripeSubscriptionId' in data) || data.stripeSubscriptionId == null || (data.stripeSubscriptionId is string && data.stripeSubscriptionId.size() <= 128)) &&
+      (!('paidUntil' in data) || data.paidUntil == null || (data.paidUntil is string && data.paidUntil.size() <= 40)) &&
+      (!('cancelAtPeriodEnd' in data) || data.cancelAtPeriodEnd is bool) &&
+      data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    // Validation blueprint: AccessLogRecord (/access_logs/{logId})
+    function isValidAccessLog(data, logId) {
+      return data.keys().hasAll([
+        'id',
+        'who',
+        'role',
+        'eventType',
+        'ip',
+        'city',
+        'country',
+        'ukDateTime',
+        'ukDate',
+        'createdAtMs',
+        'expiresAtMs',
+        'createdAt',
+        'expiresAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'who',
+        'userId',
+        'email',
+        'role',
+        'eventType',
+        'ip',
+        'city',
+        'country',
+        'ukDateTime',
+        'ukDate',
+        'createdAtMs',
+        'expiresAtMs',
+        'createdAt',
+        'expiresAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == logId &&
+      data.who is string && data.who.size() >= 1 && data.who.size() <= 254 &&
+      (!('userId' in data) || (data.userId is string && data.userId.size() <= 128)) &&
+      (!('email' in data) || (data.email is string && data.email.size() <= 254)) &&
+      data.role is string && data.role in ['admin', 'user', 'guest'] &&
+      data.eventType is string && data.eventType in ['visit', 'login', 'failed_login'] &&
+      data.ip is string && data.ip.size() >= 1 && data.ip.size() <= 64 &&
+      data.city is string && data.city.size() >= 1 && data.city.size() <= 120 &&
+      data.country is string && data.country.size() >= 1 && data.country.size() <= 120 &&
+      data.ukDateTime is string && data.ukDateTime.size() >= 1 && data.ukDateTime.size() <= 64 &&
+      data.ukDate is string && data.ukDate.size() >= 8 && data.ukDate.size() <= 16 &&
+      data.createdAtMs is number && data.createdAtMs >= 0 &&
+      data.expiresAtMs is number && data.expiresAtMs >= data.createdAtMs &&
+      data.createdAt is timestamp &&
+      data.expiresAt is timestamp;
+    }
+
+    // Validation blueprint: SupportMessageRecord (/support_messages/{messageId})
+    function isValidSupportMessage(data, messageId) {
+      return data.keys().hasAll([
+        'id',
+        'uid',
+        'email',
+        'displayName',
+        'subject',
+        'text',
+        'createdAt',
+        'createdAtMs',
+        'status'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'uid',
+        'email',
+        'displayName',
+        'subject',
+        'text',
+        'createdAt',
+        'createdAtMs',
+        'status',
+        'adminReply',
+        'repliedAt',
+        'repliedAtMs',
+        'userReadReply'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == messageId &&
+      isValidId(data.uid) &&
+      data.email is string && data.email.size() <= 254 &&
+      data.displayName is string && data.displayName.size() <= 160 &&
+      data.subject is string && data.subject.size() >= 0 && data.subject.size() <= 200 &&
+      data.text is string && data.text.size() >= 1 && data.text.size() <= 2000 &&
+      data.createdAt is timestamp &&
+      data.createdAtMs is number && data.createdAtMs >= 0 &&
+      data.status is string && data.status in ['new', 'read', 'answered'] &&
+      (!('adminReply' in data) || (data.adminReply is string && data.adminReply.size() <= 4000)) &&
+      (!('repliedAt' in data) || data.repliedAt is timestamp) &&
+      (!('repliedAtMs' in data) || (data.repliedAtMs is number && data.repliedAtMs >= 0)) &&
+      (!('userReadReply' in data) || data.userReadReply is bool);
+    }
+
     // =========================================================================
     // Collection Rules — Strictly Enforcing request.auth.uid Ownership
     // =========================================================================
@@ -669,12 +788,97 @@ service cloud.firestore {
       allow delete: if isVerifiedResourceOwner() && isValidId(sessionId);
     }
 
-    // Server-managed Stripe Subscriptions — read-only for owning user; all client writes strictly denied
+    // Server-managed Stripe Subscriptions — readable by owning user or admin; admin can reset test fields upon confirmation
     match /subscriptions/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
-      allow list: if false;
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isVerifiedUser() &&
+        request.auth.token.email == 'jocobisun@gmail.com' &&
+        resource.data.status is string;
       allow create: if false;
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidSubscriptionRecord(incoming()) &&
+        isAdmin() &&
+        incoming().status == 'none' &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status',
+          'stripeCustomerId',
+          'stripeSubscriptionId',
+          'paidUntil',
+          'cancelAtPeriodEnd',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // Access & Login Statistics Logs (90-day TTL retention, guest IP last-octet masked)
+    match /access_logs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && isAdmin();
+      allow list: if isVerifiedUser() &&
+        request.auth.token.email == 'jocobisun@gmail.com' &&
+        resource.data.id is string;
+
+      allow create: if isSignedIn() &&
+        isValidId(logId) &&
+        isValidAccessLog(incoming(), logId) &&
+        incoming().createdAt == request.time &&
+        (
+          isAdmin() ||
+          (incoming().userId == request.auth.uid && incoming().role == 'user')
+        );
+
       allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(logId) && isAdmin();
+    }
+
+    // User-to-Admin Support Messages (/support_messages/{messageId})
+    match /support_messages/{messageId} {
+      allow get: if isSignedIn() && isValidId(messageId) && (resource.data.uid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (
+        resource.data.uid == request.auth.uid ||
+        (isVerifiedUser() && request.auth.token.email == 'jocobisun@gmail.com' && resource.data.uid is string)
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(messageId) &&
+        isValidSupportMessage(incoming(), messageId) &&
+        incoming().uid == request.auth.uid &&
+        incoming().status == 'new' &&
+        incoming().createdAt == request.time &&
+        !('adminReply' in incoming()) &&
+        !('repliedAt' in incoming());
+
+      allow update: if isSignedIn() &&
+        isValidId(messageId) &&
+        isValidSupportMessage(incoming(), messageId) &&
+        incoming().id == existing().id &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().displayName == existing().displayName &&
+        incoming().subject == existing().subject &&
+        incoming().text == existing().text &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().createdAtMs == existing().createdAtMs &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'adminReply',
+              'repliedAt',
+              'repliedAtMs',
+              'userReadReply'
+            ])
+          ) ||
+          (
+            existing().uid == request.auth.uid &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'userReadReply'
+            ])
+          )
+        );
+
       allow delete: if false;
     }
   }

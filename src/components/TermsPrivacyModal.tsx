@@ -26,7 +26,7 @@ const TERMS_CONTENT: Record<Locale, TermsContentPack> = {
     modalSubtitle: "Ask Elon (askelon.uk) · Main English Version",
     lastUpdated: "Version 7 · Effective date: [DATE TO BE CONFIRMED]",
     placeholderNotice:
-      "Draft documentation notice: Company name, registered address, contact email and data protection email below remain marked placeholders until confirmed by legal counsel.",
+      "Draft documentation notice: Company name and registered address below remain marked placeholders until confirmed by legal counsel.",
     footerNote: "Prepared for Ask Elon · askelon.uk · UK Consumer & UK GDPR Notice",
     closeBtn: "Close",
     sections: [
@@ -35,7 +35,7 @@ const TERMS_CONTENT: Record<Locale, TermsContentPack> = {
         title: "1. Who we are",
         body: [
           "Ask Elon ('the App', 'we', 'us') is operated by [COMPANY NAME], registered at [REGISTERED ADDRESS].",
-          "General contact email: [CONTACT EMAIL]. Data protection enquiries: [DATA PROTECTION EMAIL].",
+          "General contact email: contact@askelon.uk. Data protection enquiries: contact@askelon.uk.",
         ],
       },
       {
@@ -121,8 +121,9 @@ const TERMS_CONTENT: Record<Locale, TermsContentPack> = {
         num: 12,
         title: "12. Privacy notice (UK GDPR and Data Protection Act 2018)",
         body: [
-          "Data controller: [COMPANY NAME], [REGISTERED ADDRESS]. Data protection contact: [DATA PROTECTION EMAIL].",
+          "Data controller: [COMPANY NAME], [REGISTERED ADDRESS]. Data protection contact: contact@askelon.uk.",
           "We process account details, employment profile inputs, case notes, and uploaded workplace documents to deliver the App (contract performance & legitimate interests). Where you upload sensitive personal data (such as health details in fit notes or trade union membership), we process it only with your explicit consent.",
+          "For platform security, abuse prevention, and visit/sign-in statistics (legitimate interests under UK GDPR Art. 6(1)(f)), we record access logs including event type (visit, sign-in, failed sign-in), date and time (UK time), IP address, and approximate location (city and country derived from the IP address). For unauthenticated guests, the last octet of the IP address is automatically masked. All access and application logs are automatically deleted after 90 days.",
           "Under the UK GDPR and the Data Protection Act 2018, you have the right of access, right to rectification, right to erasure ('right to be forgotten'), right to restriction of processing, right to object, right to data portability, and the right to withdraw consent at any time.",
           "You also have the right to lodge a complaint with the UK supervisory authority, the Information Commissioner's Office (ICO), at ico.org.uk.",
         ],
@@ -138,7 +139,7 @@ const TERMS_CONTENT: Record<Locale, TermsContentPack> = {
         num: 14,
         title: "14. Complaints, law and courts",
         body: [
-          "If you have a complaint about the App, please write to [CONTACT EMAIL] so we can investigate and respond promptly.",
+          "If you have a complaint about the App, please write to contact@askelon.uk so we can investigate and respond promptly.",
           "These Terms are governed by the laws of England and Wales (or, if you live in Scotland or Northern Ireland, your mandatory local consumer protections also apply), and disputes are subject to the jurisdiction of the competent UK courts.",
         ],
       },
@@ -149,7 +150,7 @@ const TERMS_CONTENT: Record<Locale, TermsContentPack> = {
     modalSubtitle: "Ask Elon (askelon.uk) · Wersja polska (dokument główny: EN)",
     lastUpdated: "Wersja 7 · Data wejścia w życie: [DATA DO POTWIERDZENIA]",
     placeholderNotice:
-      "Uwaga do szkicu: nazwa firmy, adres rejestrowy, adres kontaktowy oraz adres ds. ochrony danych pozostają wyraźnie oznaczonymi polami zastępczymi do czasu potwierdzenia.",
+      "Uwaga do szkicu: nazwa firmy oraz adres rejestrowy pozostają wyraźnie oznaczonymi polami zastępczymi do czasu potwierdzenia.",
     footerNote: "Przygotowano dla Ask Elon · askelon.uk · Konsument UK & UK GDPR",
     closeBtn: "Zamknij",
     sections: [
@@ -158,7 +159,7 @@ const TERMS_CONTENT: Record<Locale, TermsContentPack> = {
         title: "1. Kim jesteśmy",
         body: [
           "Aplikację Ask Elon („Aplikacja”) prowadzi [COMPANY NAME] z siedzibą pod adresem [REGISTERED ADDRESS].",
-          "Kontakt ogólny: [CONTACT EMAIL]. Sprawy ochrony danych: [DATA PROTECTION EMAIL].",
+          "Kontakt ogólny: contact@askelon.uk. Sprawy ochrony danych: contact@askelon.uk.",
         ],
       },
       {
@@ -241,8 +242,9 @@ const TERMS_CONTENT: Record<Locale, TermsContentPack> = {
         num: 12,
         title: "12. Informacja o prywatności (UK GDPR i Data Protection Act 2018)",
         body: [
-          "Administratorem danych jest [COMPANY NAME], [REGISTERED ADDRESS]. Kontakt ws. ochrony danych: [DATA PROTECTION EMAIL].",
+          "Administratorem danych jest [COMPANY NAME], [REGISTERED ADDRESS]. Kontakt ws. ochrony danych: contact@askelon.uk.",
           "Przetwarzamy dane w celu świadczenia usługi. Dane wrażliwe (np. dokumenty medyczne Fit Note lub przynależność związkowa) przetwarzamy wyłącznie na podstawie Twojej wyraźnej zgody.",
+          "W celach bezpieczeństwa, ochrony przed nadużyciami oraz prowadzenia statystyk wizyt i logowań (prawnie uzasadniony interes administratora — art. 6 ust. 1 lit. f RODO / UK GDPR) zapisujemy w logach dostępu typ zdarzenia (wizyta, logowanie, nieudane logowanie), datę i godzinę (czas UK), adres IP oraz przybliżoną lokalizację (miasto i kraj ustalane na podstawie adresu IP). W przypadku niezalogowanych gości adres IP jest automatycznie maskowany (ostatni oktet). Wszystkie logi dostępu i aplikacji są automatycznie kasowane po 90 dniach.",
           "Na mocy UK GDPR oraz Data Protection Act 2018 przysługują Ci prawa: dostępu do danych, sprostowania, usunięcia, ograniczenia przetwarzania, sprzeciwu, przenoszenia danych oraz wycofania zgody w dowolnym momencie.",
           "Masz również prawo złożyć skargę do brytyjskiego organu nadzorczego — Information Commissioner's Office (ICO) na stronie ico.org.uk.",
         ],
@@ -258,7 +260,7 @@ const TERMS_CONTENT: Record<Locale, TermsContentPack> = {
         num: 14,
         title: "14. Reklamacje, prawo właściwe i sądy",
         body: [
-          "Reklamacje i pytania prosimy kierować na adres [CONTACT EMAIL].",
+          "Reklamacje i pytania prosimy kierować na adres contact@askelon.uk.",
           "Regulamin podlega prawu Anglii i Walii (z zachowaniem bezwzględnych praw konsumenta właściwych dla miejsca zamieszkania w Szkocji lub Irlandii Północnej), a spory rozstrzygają właściwe sądy w Wielkiej Brytanii.",
         ],
       },
@@ -269,7 +271,7 @@ const TERMS_CONTENT: Record<Locale, TermsContentPack> = {
     modalSubtitle: "Ask Elon (askelon.uk) · Versiune română (document principal: EN)",
     lastUpdated: "Versiunea 7 · Data intrării în vigoare: [DATA DE CONFIRMAT]",
     placeholderNotice:
-      "Notă proiect: denumirea companiei, adresa înregistrată, adresa de contact și adresa de protecție a datelor rămân marcate ca substituenți până la confirmare.",
+      "Notă proiect: denumirea companiei și adresa înregistrată rămân marcate ca substituenți până la confirmare.",
     footerNote: "Pregătit pentru Ask Elon · askelon.uk · UK Consumer & UK GDPR",
     closeBtn: "Închide",
     sections: [
@@ -278,7 +280,7 @@ const TERMS_CONTENT: Record<Locale, TermsContentPack> = {
         title: "1. Cine suntem",
         body: [
           "Aplicația Ask Elon („Aplicația”) este operată de [COMPANY NAME], cu sediul la [REGISTERED ADDRESS].",
-          "Email de contact general: [CONTACT EMAIL]. Întrebări privind protecția datelor: [DATA PROTECTION EMAIL].",
+          "Email de contact general: contact@askelon.uk. Întrebări privind protecția datelor: contact@askelon.uk.",
         ],
       },
       {
@@ -360,8 +362,9 @@ const TERMS_CONTENT: Record<Locale, TermsContentPack> = {
         num: 12,
         title: "12. Notă de confidențialitate (UK GDPR și Data Protection Act 2018)",
         body: [
-          "Operator de date: [COMPANY NAME], [REGISTERED ADDRESS]. Contact protecția datelor: [DATA PROTECTION EMAIL].",
+          "Operator de date: [COMPANY NAME], [REGISTERED ADDRESS]. Contact protecția datelor: contact@askelon.uk.",
           "Datele sensibile (cum ar fi concediile medicale sau apartenența sindicală) sunt prelucrate doar pe baza consimțământului dumneavoastră explicit.",
+          "În scopuri de securitate, prevenire a abuzurilor și statistici privind vizitele și autentificările (interes legitim conform UK GDPR art. 6 alin. 1 lit. f), înregistrăm în jurnalele de acces tipul evenimentului (vizită, autentificare, autentificare eșuată), data și ora (ora UK), adresa IP și locația aproximativă (orașul și țara determinate din adresa IP). Pentru vizitatorii neautentificați (oaspeți), ultimul octet al adresei IP este mascat automat. Toate jurnalele aplicației sunt șterse automat după 90 de zile.",
           "Conform UK GDPR și Data Protection Act 2018, aveți dreptul de acces, rectificare, ștergere, restricționare, opoziție, portabilitate a datelor și retragere a consimțământului în orice moment.",
           "Aveți, de asemenea, dreptul de a depune o plângere la autoritatea de supraveghere din UK — Information Commissioner's Office (ICO), pe ico.org.uk.",
         ],
@@ -377,7 +380,7 @@ const TERMS_CONTENT: Record<Locale, TermsContentPack> = {
         num: 14,
         title: "14. Reclamații, lege aplicabilă și instanțe",
         body: [
-          "Reclamațiile pot fi transmise la [CONTACT EMAIL].",
+          "Reclamațiile pot fi transmise la contact@askelon.uk.",
           "Acești Termeni sunt guvernați de legislația Angliei și Țării Galilor (cu respectarea drepturilor obligatorii ale consumatorilor din Scoția sau Irlanda de Nord), iar litigiile revin instanțelor competente din UK.",
         ],
       },
@@ -386,8 +389,19 @@ const TERMS_CONTENT: Record<Locale, TermsContentPack> = {
 };
 
 function renderWithTurquoiseLinks(text: string): React.ReactNode {
-  const parts = text.split(/(https?:\/\/[^\s)]+|ico\.org\.uk|acas\.org\.uk|askelon\.uk|\[COMPANY NAME\]|\[REGISTERED ADDRESS\]|\[CONTACT EMAIL\]|\[DATA PROTECTION EMAIL\])/g);
+  const parts = text.split(/(https?:\/\/[^\s)]+|contact@askelon\.uk|ico\.org\.uk|acas\.org\.uk|askelon\.uk|\[COMPANY NAME\]|\[REGISTERED ADDRESS\])/g);
   return parts.map((part, idx) => {
+    if (part === "contact@askelon.uk") {
+      return (
+        <a
+          key={idx}
+          href="mailto:contact@askelon.uk"
+          className="text-[#0F766E] dark:text-[#2DD4BF] underline font-semibold hover:opacity-80 transition-opacity"
+        >
+          {part}
+        </a>
+      );
+    }
     if (part === "ico.org.uk" || part === "acas.org.uk" || part === "askelon.uk" || part.startsWith("http")) {
       const href = part.startsWith("http") ? part : `https://${part}`;
       return (
@@ -404,9 +418,7 @@ function renderWithTurquoiseLinks(text: string): React.ReactNode {
     }
     if (
       part === "[COMPANY NAME]" ||
-      part === "[REGISTERED ADDRESS]" ||
-      part === "[CONTACT EMAIL]" ||
-      part === "[DATA PROTECTION EMAIL]"
+      part === "[REGISTERED ADDRESS]"
     ) {
       return (
         <span

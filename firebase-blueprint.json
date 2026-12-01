@@ -260,6 +260,181 @@
         }
       },
       "required": ["status", "updatedAt"]
+    },
+    "AccessLogRecord": {
+      "title": "AccessLogRecord",
+      "description": "Security and statistics log entry for visits, logins, and failed logins with 90-day retention and GDPR guest IP last-octet masking.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique log identifier."
+        },
+        "who": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 254,
+          "description": "Actor identifier: user email/ID or 'gość'."
+        },
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Firebase UID of the authenticated user, or 'guest'."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254,
+          "description": "User email if authenticated or attempted during login."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "user", "guest"],
+          "description": "Actor role at the time of the event."
+        },
+        "eventType": {
+          "type": "string",
+          "enum": ["visit", "login", "failed_login"],
+          "description": "Type of access event."
+        },
+        "ip": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Client IP from X-Forwarded-For (with last octet masked for guests)."
+        },
+        "city": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Approximate city resolved from IP."
+        },
+        "country": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Approximate country resolved from IP."
+        },
+        "ukDateTime": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Formatted date and time in UK timezone (Europe/London)."
+        },
+        "ukDate": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 16,
+          "description": "YYYY-MM-DD date in UK timezone (Europe/London) for daily aggregation."
+        },
+        "createdAtMs": {
+          "type": "number",
+          "description": "Creation epoch timestamp in milliseconds."
+        },
+        "expiresAtMs": {
+          "type": "number",
+          "description": "90-day retention expiration epoch timestamp in milliseconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of log creation."
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore TTL timestamp set to 90 days after creation."
+        }
+      },
+      "required": [
+        "id",
+        "who",
+        "role",
+        "eventType",
+        "ip",
+        "city",
+        "country",
+        "ukDateTime",
+        "ukDate",
+        "createdAtMs",
+        "expiresAtMs",
+        "createdAt",
+        "expiresAt"
+      ]
+    },
+    "SupportMessageRecord": {
+      "title": "SupportMessageRecord",
+      "description": "User-to-administrator support message with optional admin reply.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique support message identifier."
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase UID of the sending user."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254,
+          "description": "Email address of the sending user."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Display name of the sending user."
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Optional subject line (0-200 chars)."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "description": "Support message text (1-2000 chars)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when message was sent."
+        },
+        "createdAtMs": {
+          "type": "number",
+          "description": "Client creation timestamp in milliseconds."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["new", "read", "answered"],
+          "description": "Message handling status."
+        },
+        "adminReply": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Administrator reply text."
+        },
+        "repliedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when administrator replied."
+        },
+        "repliedAtMs": {
+          "type": "number",
+          "description": "Epoch milliseconds when administrator replied."
+        },
+        "userReadReply": {
+          "type": "boolean",
+          "description": "Whether the user has read the administrator reply."
+        }
+      },
+      "required": ["id", "uid", "email", "displayName", "subject", "text", "createdAt", "createdAtMs", "status"]
     }
   },
   "firestore": {
@@ -297,7 +472,15 @@
     },
     "/subscriptions/{userId}": {
       "schema": { "$ref": "#/entities/SubscriptionRecord" },
-      "description": "Server-managed Stripe subscription state per Firebase UID. Readable only by request.auth.uid == userId; client writes are permanently forbidden."
+      "description": "Server-managed Stripe subscription state per Firebase UID. Readable by owner or verified admin; admin can reset test fields upon explicit confirmation."
+    },
+    "/access_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AccessLogRecord" },
+      "description": "Admin-only access and login statistics logs with 90-day TTL retention and guest IP last-octet masking."
+    },
+    "/support_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/SupportMessageRecord" },
+      "description": "User-to-administrator support messages readable by the sender or admin, with admin reply support."
     }
   }
 }

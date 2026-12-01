@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import { useApp } from "../context/AppContext";
 import { AdminManagedUser } from "../types";
 import {
@@ -31,9 +31,16 @@ import {
   UserCheck,
   Radio,
   Video,
+  Inbox,
 } from "lucide-react";
+import {
+  SupportMessageItem,
+  subscribeAdminSupportMessages,
+  replyToSupportMessage,
+  markSupportMessageReadByAdmin,
+} from "../services/supportMessagesService";
 
-type AdminHubSection = "users" | "marketing" | "communication";
+type AdminHubSection = "users" | "marketing" | "communication" | "support";
 type SessionFilterPeriod = "today" | "7d" | "total";
 
 export const AdminModal: React.FC = () => {
@@ -55,9 +62,33 @@ export const AdminModal: React.FC = () => {
     setIsPaywallModalOpen,
     setActiveTab,
     showToast,
+    user,
+    t,
   } = useApp();
 
   const [activeSection, setActiveSection] = useState<AdminHubSection>("users");
+  const [supportMessages, setSupportMessages] = useState<SupportMessageItem[]>([]);
+  const [selectedSupportMsgId, setSelectedSupportMsgId] = useState<string | null>(null);
+  const [replyDraft, setReplyDraft] = useState("");
+  const [isSavingReply, setIsSavingReply] = useState(false);
+
+  useEffect(() => {
+    if (!isAdminModalOpen || user.role !== "admin") return;
+    const unsub = subscribeAdminSupportMessages((items) => {
+      setSupportMessages(items);
+    });
+    return () => unsub();
+  }, [isAdminModalOpen, user.role]);
+
+  const unreadSupportCount = useMemo(
+    () => supportMessages.filter((m) => m.status === "new").length,
+    [supportMessages]
+  );
+
+  const selectedSupportMsg = useMemo(
+    () => supportMessages.find((m) => m.id === selectedSupportMsgId) || supportMessages[0] || null,
+    [supportMessages, selectedSupportMsgId]
+  );
 
   // Users Filtering & Search State
   const [searchQuery, setSearchQuery] = useState("");
@@ -453,6 +484,26 @@ export const AdminModal: React.FC = () => {
               >
                 <Megaphone className="w-4 h-4" />
                 <span>Komunikacja Czat (Broadcast / Direct)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveSection("support")}
+                className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-extrabold transition-all ${
+                  activeSection === "support"
+                    ? "bg-[#D97724] text-black shadow-md"
+                    : "bg-[#131B2E]/60 text-[#94A3B8] hover:text-white hover:bg-[#131B2E]"
+                }`}
+              >
+                <Inbox className="w-4 h-4" />
+                <span>
+                  {t("adminSupportTabTitle")} ({supportMessages.length})
+                </span>
+                {unreadSupportCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-[#38B28B] text-black text-[10px] font-black leading-none">
+                    {unreadSupportCount}
+                  </span>
+                )}
               </button>
             </div>
 
@@ -1179,6 +1230,201 @@ export const AdminModal: React.FC = () => {
                           </div>
                         ))}
                       </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* ================================================================= */}
+              {/* SECTION 4: SUPPORT INBOX (USER MESSAGES & ADMIN REPLIES)          */}
+              {/* ================================================================= */}
+              {activeSection === "support" && (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                  {/* Left: Messages list (newest first) */}
+                  <div className="lg:col-span-5 bg-[#0B2038] border border-white/10 rounded-2xl p-4 space-y-3 shadow-xl">
+                    <div className="flex items-center justify-between pb-2.5 border-b border-white/10">
+                      <div>
+                        <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
+                          <Inbox className="w-4 h-4 text-[#38B28B]" />
+                          <span>{t("adminSupportHeading")}</span>
+                        </h3>
+                        <p className="text-[11px] text-[#9BB0C5] mt-0.5">
+                          {t("adminSupportSubheading")}
+                        </p>
+                      </div>
+                      {unreadSupportCount > 0 && (
+                        <span className="px-2 py-0.5 rounded-full bg-[#D97724] text-black text-[10px] font-black">
+                          {unreadSupportCount} {t("messagesModalNewBadge")}
+                        </span>
+                      )}
+                    </div>
+
+                    {supportMessages.length === 0 ? (
+                      <div className="rounded-xl bg-[#071424] border border-white/10 p-6 text-center">
+                        <p className="text-xs text-[#9BB0C5]">
+                          {t("adminSupportEmpty")}
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="space-y-2 max-h-[58dvh] overflow-y-auto pr-1">
+                        {supportMessages.map((msg) => {
+                          const isSelected = selectedSupportMsg?.id === msg.id;
+                          return (
+                            <button
+                              key={msg.id}
+                              type="button"
+                              onClick={() => {
+                                setSelectedSupportMsgId(msg.id);
+                                setReplyDraft(msg.adminReply || "");
+                                if (msg.status === "new") {
+                                  void markSupportMessageReadByAdmin(msg.id).catch(() => {});
+                                }
+                              }}
+                              className={`w-full text-left rounded-xl p-3 border transition-all cursor-pointer ${
+                                isSelected
+                                  ? "bg-[#131B2E] border-[#38B28B]"
+                                  : "bg-[#071424] border-white/10 hover:border-white/25"
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-extrabold text-white truncate">
+                                  {msg.displayName || msg.email || msg.uid}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase shrink-0 ${
+                                    msg.status === "new"
+                                      ? "bg-[#D97724] text-black"
+                                      : msg.status === "answered"
+                                      ? "bg-[#38B28B]/20 text-[#38B28B] border border-[#38B28B]/40"
+                                      : "bg-white/10 text-[#9BB0C5]"
+                                  }`}
+                                >
+                                  {msg.status === "new"
+                                    ? t("messagesModalNewBadge")
+                                    : msg.status === "answered"
+                                    ? t("messagesModalStatusAnswered")
+                                    : t("messagesModalStatusRead")}
+                                </span>
+                              </div>
+                              <p className="text-[11px] font-bold text-[#38B28B] truncate mt-0.5">
+                                {msg.subject || t("messagesModalNoSubject")}
+                              </p>
+                              <p className="text-xs text-[#94A3B8] line-clamp-2 mt-1">
+                                {msg.text}
+                              </p>
+                              <div className="flex items-center justify-between text-[10px] font-mono text-[#9BB0C5] mt-1.5">
+                                <span className="truncate">{msg.email}</span>
+                                <span className="shrink-0">{msg.createdAtFormatted}</span>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Right: Selected message detail & reply editor */}
+                  <div className="lg:col-span-7 bg-[#0B2038] border border-white/10 rounded-2xl p-5 space-y-4 shadow-xl">
+                    {!selectedSupportMsg ? (
+                      <div className="rounded-xl bg-[#071424] border border-white/10 p-8 text-center">
+                        <p className="text-xs text-[#9BB0C5]">
+                          {t("adminSupportEmpty")}
+                        </p>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-white/10">
+                          <div>
+                            <h4 className="text-sm font-black text-white">
+                              {selectedSupportMsg.subject || t("messagesModalNoSubject")}
+                            </h4>
+                            <p className="text-xs text-[#9BB0C5] mt-0.5">
+                              <strong className="text-white">
+                                {selectedSupportMsg.displayName}
+                              </strong>{" "}
+                              ({selectedSupportMsg.email}) ·{" "}
+                              <span className="font-mono text-[11px]">
+                                {selectedSupportMsg.createdAtFormatted}
+                              </span>
+                            </p>
+                          </div>
+
+                          {selectedSupportMsg.status === "new" && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void markSupportMessageReadByAdmin(selectedSupportMsg.id).catch(
+                                  () => {}
+                                );
+                              }}
+                              className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white transition-colors cursor-pointer"
+                            >
+                              {t("adminSupportMarkReadBtn")}
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="rounded-xl bg-[#071424] border border-white/10 p-4">
+                          <p className="text-xs text-white whitespace-pre-wrap leading-relaxed">
+                            {selectedSupportMsg.text}
+                          </p>
+                        </div>
+
+                        <form
+                          onSubmit={async (e) => {
+                            e.preventDefault();
+                            const textToSave =
+                              replyDraft.trim() ||
+                              (selectedSupportMsg.adminReply || "").trim();
+                            if (!textToSave) return;
+                            setIsSavingReply(true);
+                            try {
+                              await replyToSupportMessage(
+                                selectedSupportMsg.id,
+                                textToSave
+                              );
+                              showToast(t("adminSupportReplySavedToast"));
+                            } finally {
+                              setIsSavingReply(false);
+                            }
+                          }}
+                          className="space-y-3"
+                        >
+                          <div>
+                            <label className="block text-xs font-extrabold text-[#38B28B] mb-1.5">
+                              {t("messagesModalAdminReplyLabel")}
+                            </label>
+                            <textarea
+                              rows={5}
+                              maxLength={4000}
+                              value={
+                                selectedSupportMsgId === selectedSupportMsg.id
+                                  ? replyDraft
+                                  : selectedSupportMsg.adminReply || replyDraft
+                              }
+                              onChange={(e) => {
+                                if (selectedSupportMsgId !== selectedSupportMsg.id) {
+                                  setSelectedSupportMsgId(selectedSupportMsg.id);
+                                }
+                                setReplyDraft(e.target.value);
+                              }}
+                              placeholder={t("adminSupportReplyPlaceholder")}
+                              className="w-full bg-[#071424] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-[#9BB0C5]/60 focus:outline-none focus:border-[#38B28B] resize-none"
+                            />
+                          </div>
+
+                          <div className="flex items-center justify-end">
+                            <button
+                              type="submit"
+                              disabled={isSavingReply}
+                              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#1D6852] to-[#38B28B] text-black font-black text-xs shadow-lg hover:opacity-95 disabled:opacity-40 transition-opacity cursor-pointer"
+                            >
+                              <Send className="w-3.5 h-3.5" />
+                              <span>{t("adminSupportSendReplyBtn")}</span>
+                            </button>
+                          </div>
+                        </form>
+                      </>
                     )}
                   </div>
                 </div>

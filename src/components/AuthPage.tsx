@@ -20,6 +20,7 @@ import { useApp } from "../context/AppContext";
 import { useHaptics } from "../hooks/useHaptics";
 import { Locale } from "../types";
 import { AskElonShieldLogo } from "./AskElonShieldLogo";
+import { SocialXLink } from "./SocialXLink";
 import { USER_ACCOUNT_LIMITS } from "../firebase";
 
 type AuthMode = "login" | "register";
@@ -1118,9 +1119,12 @@ export const AuthPage: React.FC = () => {
               )}
 
               {/* Quiet Security Footer */}
-              <div className="pt-3 border-t border-[#E2E8F0] dark:border-[#2C3847] flex items-center gap-2 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                <Lock className="w-3.5 h-3.5 shrink-0 text-[#0F766E] dark:text-[#2DD4BF]" />
-                <span>{copy.securityNote}</span>
+              <div className="pt-3 border-t border-[#E2E8F0] dark:border-[#2C3847] flex items-center justify-between gap-3 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Lock className="w-3.5 h-3.5 shrink-0 text-[#0F766E] dark:text-[#2DD4BF]" />
+                  <span>{copy.securityNote}</span>
+                </div>
+                <SocialXLink />
               </div>
             </div>
           </motion.section>

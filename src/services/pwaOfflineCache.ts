@@ -56,33 +56,32 @@ export function registerAskElonServiceWorker(options?: {
       return () => {};
     }
 
-    // In development, unregister any previously installed dev service worker so refreshes always load fresh code
-    if (import.meta.env.DEV) {
-      if (typeof swContainer.getRegistrations === "function") {
-        void swContainer
-          .getRegistrations()
-          .then((registrations) => {
-            registrations.forEach((registration) => {
-              void registration.unregister().catch(() => {});
-            });
-          })
-          .catch(() => {});
-      }
-
-      if (hasCacheStorage()) {
-        void window.caches
-          .keys()
-          .then((keys) => {
-            keys
-              .filter((k) => k.startsWith("workbox-"))
-              .forEach((k) => {
-                void window.caches.delete(k).catch(() => {});
-              });
-          })
-          .catch(() => {});
-      }
-      return () => {};
+    // Unregister any previously installed service worker and purge stale Workbox precaches
+    // so AI Studio preview iframes (ais-dev / ais-pre) never get stuck on a white screen.
+    if (typeof swContainer.getRegistrations === "function") {
+      void swContainer
+        .getRegistrations()
+        .then((registrations) => {
+          registrations.forEach((registration) => {
+            void registration.unregister().catch(() => {});
+          });
+        })
+        .catch(() => {});
     }
+
+    if (hasCacheStorage()) {
+      void window.caches
+        .keys()
+        .then((keys) => {
+          keys
+            .filter((k) => k.startsWith("workbox-"))
+            .forEach((k) => {
+              void window.caches.delete(k).catch(() => {});
+            });
+        })
+        .catch(() => {});
+    }
+    return () => {};
 
     let updateIntervalId: ReturnType<typeof setInterval> | null = null;
     let reloadingForSwUpdate = false;

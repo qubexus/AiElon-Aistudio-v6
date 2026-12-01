@@ -52,10 +52,10 @@ export const PaywallModal: React.FC = () => {
     title: "Ask Elon PRO",
     priceAndPromo:
       locale === "pl"
-        ? "9,99 GBP / miesiąc. Oferta startowa: pierwszy miesiąc 4,99 GBP dla pierwszych 50 klientów (kod ASKELON50)"
+        ? "9,99 GBP / miesiąc. Oferta startowa: pierwszy miesiąc 4,99 GBP dla pierwszych 50 klientów (kod START50)"
         : locale === "ro"
-        ? "9,99 GBP / lună. Ofertă de lansare: prima lună 4,99 GBP pentru primii 50 de clienți (cod ASKELON50)"
-        : "9.99 GBP / month. Launch offer: first month 4.99 GBP for the first 50 customers (code ASKELON50)",
+        ? "9,99 GBP / lună. Ofertă de lansare: prima lună 4,99 GBP pentru primii 50 de clienți (cod START50)"
+        : "9.99 GBP / month. Launch offer: first month 4.99 GBP for the first 50 customers (code START50)",
     promoHint:
       locale === "pl"
         ? "Płatność odbywa się bezpiecznie wewnątrz aplikacji przez Stripe Payment Element."
@@ -114,10 +114,10 @@ export const PaywallModal: React.FC = () => {
         : "Terms & Conditions (English version applies)",
     securityNote:
       locale === "pl"
-        ? "Płatności Stripe Payment Element (tryb TESTOWY)."
+        ? "Płatności Stripe Payment Element."
         : locale === "ro"
-        ? "Plăți Stripe Payment Element (mod TEST)."
-        : "Stripe Payment Element (TEST mode).",
+        ? "Plăți Stripe Payment Element."
+        : "Stripe Payment Element.",
   };
 
   const handleRefreshStatus = async () => {

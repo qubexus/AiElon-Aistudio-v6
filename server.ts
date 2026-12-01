@@ -1,6 +1,7 @@
 import "dotenv/config";
 import fs from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import express from "express";
 import cors from "cors";
 import path from "path";
@@ -11,9 +12,15 @@ import { initializeApp, getApps, getApp } from "firebase-admin/app";
 import type { App as FirebaseAdminApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import type { Auth as FirebaseAdminAuth } from "firebase-admin/auth";
-import { getFirestore } from "firebase-admin/firestore";
+import { getFirestore, Timestamp as AdminTimestamp } from "firebase-admin/firestore";
 import type { Firestore as FirebaseAdminFirestore } from "firebase-admin/firestore";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import {
+  HELP_KNOWLEDGE,
+  type HelpLocale,
+  buildHelpSystemPrompt,
+  detectContactAdminIntent,
+} from "./server/help/knowledge.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -52,11 +59,11 @@ function getAiClient(): GoogleGenAI | null {
   return cachedAiClient;
 }
 
-// --- KROK 1: Stripe TEST-Mode Configuration (strictly reads from environment secrets) ---
+// --- KROK 1: Stripe Configuration (supports live sk_live_/rk_live_ + pk_live_ keys from environment secrets) ---
 let cachedStripeClient: Stripe | null = null;
 let cachedStripeKeyFingerprint = "";
 
-interface StripeTestEnvStatus {
+interface StripeEnvStatus {
   ready: boolean;
   secretReady: boolean;
   publishableReady: boolean;
@@ -73,7 +80,15 @@ function getNormalizedAppUrl(): string {
   return raw.replace(/\/+$/, "");
 }
 
-function validateStripeTestConfig(): StripeTestEnvStatus {
+function isValidStripeSecretKey(key: string): boolean {
+  return /^(?:sk|rk)_(?:live|test)_[a-zA-Z0-9]+$/.test(key);
+}
+
+function isValidStripePublishableKey(key: string): boolean {
+  return /^pk_(?:live|test)_[a-zA-Z0-9]+$/.test(key);
+}
+
+function validateStripeConfig(): StripeEnvStatus {
   const secretKey = (process.env.STRIPE_SECRET_KEY || "").trim();
   const publishableKey = (process.env.STRIPE_PUBLISHABLE_KEY || "").trim();
   const webhookSecret = (process.env.STRIPE_WEBHOOK_SECRET || "").trim();
@@ -84,18 +99,18 @@ function validateStripeTestConfig(): StripeTestEnvStatus {
   if (!secretKey) {
     secretError =
       "Payments are not configured: missing STRIPE_SECRET_KEY in environment secrets.";
-  } else if (!secretKey.startsWith("sk_test_")) {
+  } else if (!isValidStripeSecretKey(secretKey)) {
     secretError =
-      "Payments refused: STRIPE_SECRET_KEY must be a Stripe TEST mode key starting with 'sk_test_'. Live keys are blocked.";
+      "Payments refused: STRIPE_SECRET_KEY must be a valid Stripe key starting with 'sk_live_' or 'rk_live_'.";
   }
 
   let publishableError: string | undefined;
   if (!publishableKey) {
     publishableError =
       "Payments are not configured: missing STRIPE_PUBLISHABLE_KEY in environment secrets.";
-  } else if (!publishableKey.startsWith("pk_test_")) {
+  } else if (!isValidStripePublishableKey(publishableKey)) {
     publishableError =
-      "Payments refused: STRIPE_PUBLISHABLE_KEY must be a Stripe TEST mode key starting with 'pk_test_'. Live keys are blocked.";
+      "Payments refused: STRIPE_PUBLISHABLE_KEY must be a valid Stripe publishable key starting with 'pk_live_'.";
   }
 
   const missingList: string[] = [];
@@ -108,9 +123,9 @@ function validateStripeTestConfig(): StripeTestEnvStatus {
   const publishableReady = !publishableError;
 
   let configError: string | undefined;
-  if (secretError && secretKey && !secretKey.startsWith("sk_test_")) {
+  if (secretError && secretKey && !isValidStripeSecretKey(secretKey)) {
     configError = secretError;
-  } else if (publishableError && publishableKey && !publishableKey.startsWith("pk_test_")) {
+  } else if (publishableError && publishableKey && !isValidStripePublishableKey(publishableKey)) {
     configError = publishableError;
   } else if (missingList.length > 0) {
     configError = `Payments are not configured: missing ${missingList.join(", ")} in environment secrets.`;
@@ -118,7 +133,7 @@ function validateStripeTestConfig(): StripeTestEnvStatus {
 
   if (secretError) {
     console.error(`[Stripe Config] ${secretError}`);
-  } else if (publishableError && publishableKey && !publishableKey.startsWith("pk_test_")) {
+  } else if (publishableError && publishableKey && !isValidStripePublishableKey(publishableKey)) {
     console.error(`[Stripe Config] ${publishableError}`);
   }
 
@@ -135,8 +150,8 @@ function validateStripeTestConfig(): StripeTestEnvStatus {
   };
 }
 
-function getStripeTestClient(): { stripe: Stripe | null; error?: string } {
-  const status = validateStripeTestConfig();
+function getStripeClient(): { stripe: Stripe | null; error?: string } {
+  const status = validateStripeConfig();
   if (!status.secretReady) {
     return { stripe: null, error: status.error };
   }
@@ -200,7 +215,7 @@ async function resolveExistingStripePriceId(
     }
   }
 
-  // Safely match against existing active recurring prices in this Stripe TEST account (never creates a price)
+  // Safely match against existing active recurring prices in this Stripe account (never creates a price)
   const list = await stripe.prices.list({ active: true, type: "recurring", limit: 25 });
   const normalizedTarget = normalizeStripeIdLookalikes(cleaned);
   const lookalikeMatch = list.data.find(
@@ -208,7 +223,7 @@ async function resolveExistingStripePriceId(
   );
   if (lookalikeMatch) {
     console.warn(
-      `[Stripe Config] STRIPE_PRICE_ID secret had a spacing or character typo; matched existing active Stripe TEST price ${lookalikeMatch.id}. Please update STRIPE_PRICE_ID in Secrets.`
+      `[Stripe Config] STRIPE_PRICE_ID secret had a spacing or character typo; matched existing active Stripe price ${lookalikeMatch.id}. Please update STRIPE_PRICE_ID in Secrets.`
     );
     cachedResolvedStripePrice = {
       raw: cleaned,
@@ -227,7 +242,7 @@ async function resolveExistingStripePriceId(
   if (gbpMonthlyMatches.length === 1) {
     const matched = gbpMonthlyMatches[0];
     console.warn(
-      `[Stripe Config] STRIPE_PRICE_ID did not match directly; resolved existing 9.99 GBP/month Stripe TEST price ${matched.id}. Please update STRIPE_PRICE_ID in Secrets.`
+      `[Stripe Config] STRIPE_PRICE_ID did not match directly; resolved existing 9.99 GBP/month Stripe price ${matched.id}. Please update STRIPE_PRICE_ID in Secrets.`
     );
     cachedResolvedStripePrice = {
       raw: cleaned,
@@ -238,7 +253,7 @@ async function resolveExistingStripePriceId(
   }
 
   throw new Error(
-    "Configured STRIPE_PRICE_ID was not found in your Stripe TEST account. Check STRIPE_PRICE_ID in Secrets for spaces or 1/l typos."
+    "Configured STRIPE_PRICE_ID was not found in your Stripe account. Check STRIPE_PRICE_ID in Secrets for spaces or 1/l typos."
   );
 }
 
@@ -554,7 +569,7 @@ async function reconcileSubscriptionWithStripe(
   explicitSessionId?: string,
   explicitPaymentIntentId?: string
 ): Promise<SubscriptionRecord | null> {
-  const { stripe } = getStripeTestClient();
+  const { stripe } = getStripeClient();
   if (!stripe) return existingRecord;
 
   const pickBestSubscriptionForUid = (subs: Stripe.Subscription[]): Stripe.Subscription | null => {
@@ -601,7 +616,7 @@ async function reconcileSubscriptionWithStripe(
     }
 
     // 2. If a specific Checkout Session ID was returned (legacy compatibility)
-    if (explicitSessionId && /^cs_test_[a-zA-Z0-9_]+$/.test(explicitSessionId)) {
+    if (explicitSessionId && /^cs_(?:live|test)_[a-zA-Z0-9_]+$/.test(explicitSessionId)) {
       try {
         const session = await stripe.checkout.sessions.retrieve(explicitSessionId, {
           expand: ["subscription"],
@@ -916,7 +931,7 @@ async function findOrCreateStripeCustomerForUid(
         return existingCustomer.id;
       }
     } catch {
-      // Customer missing in this Stripe TEST environment; fall through to search/create
+      // Customer missing in this Stripe environment; fall through to search/create
     }
   }
 
@@ -1555,9 +1570,9 @@ async function startServer() {
     "/api/payments/webhook",
     express.raw({ type: "application/json" }),
     async (req, res) => {
-      const { stripe, error: stripeConfigError } = getStripeTestClient();
+      const { stripe, error: stripeConfigError } = getStripeClient();
       if (!stripe) {
-        res.status(503).json({ error: stripeConfigError || "Stripe TEST mode not configured." });
+        res.status(503).json({ error: stripeConfigError || "Stripe is not configured." });
         return;
       }
 
@@ -1795,13 +1810,13 @@ async function startServer() {
   // --- KROK 1 & 2: Stripe Payment Element Config, Promo Validation & Embedded Subscription ---
   app.get("/api/payments/config", (_req, res) => {
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
-    const stripeStatus = validateStripeTestConfig();
+    const stripeStatus = validateStripeConfig();
 
     if (!stripeStatus.secretReady || !stripeStatus.publishableReady || !stripeStatus.priceId || !stripeStatus.appUrl) {
       res.status(503).json({
         error:
           stripeStatus.configError ||
-          "Stripe TEST mode is not fully configured on the server.",
+          "Stripe is not fully configured on the server.",
         code: "STRIPE_NOT_CONFIGURED",
       });
       return;
@@ -1814,14 +1829,14 @@ async function startServer() {
   });
 
   app.post("/api/payments/promo", requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
-    const stripeStatus = validateStripeTestConfig();
-    const { stripe } = getStripeTestClient();
+    const stripeStatus = validateStripeConfig();
+    const { stripe } = getStripeClient();
 
     if (!stripe || !stripeStatus.secretReady || !stripeStatus.publishableReady || !stripeStatus.priceId) {
       res.status(503).json({
         error:
           stripeStatus.configError ||
-          "Stripe TEST mode is not configured on the server.",
+          "Stripe is not configured on the server.",
         code: "STRIPE_NOT_CONFIGURED",
       });
       return;
@@ -1870,8 +1885,8 @@ async function startServer() {
 
   app.post("/api/payments/subscribe", requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
     const authUser = req.authUser!;
-    const stripeStatus = validateStripeTestConfig();
-    const { stripe } = getStripeTestClient();
+    const stripeStatus = validateStripeConfig();
+    const { stripe } = getStripeClient();
 
     if (
       !stripe ||
@@ -1883,7 +1898,7 @@ async function startServer() {
       res.status(503).json({
         error:
           stripeStatus.configError ||
-          "Stripe TEST mode is not configured on the server.",
+          "Stripe is not configured on the server.",
         code: "STRIPE_NOT_CONFIGURED",
       });
       return;
@@ -2101,7 +2116,7 @@ async function startServer() {
     const forceReconcile =
       req.query.reconcile === "1" || Boolean(explicitSessionId) || Boolean(explicitPaymentIntentId);
 
-    const stripeStatus = validateStripeTestConfig();
+    const stripeStatus = validateStripeConfig();
     let record = await readSubscriptionRecord(authUser.uid);
 
     // If webhook has not arrived yet (e.g. blocked by AI Studio Google login proxy), query Stripe server-side
@@ -2133,12 +2148,12 @@ async function startServer() {
 
   app.post("/api/payments/portal", requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
     const authUser = req.authUser!;
-    const stripeStatus = validateStripeTestConfig();
-    const { stripe, error: stripeError } = getStripeTestClient();
+    const stripeStatus = validateStripeConfig();
+    const { stripe, error: stripeError } = getStripeClient();
 
     if (!stripe || !stripeStatus.ready) {
       res.status(503).json({
-        error: stripeError || "Stripe TEST mode is not configured on the server.",
+        error: stripeError || "Stripe is not configured on the server.",
         code: "STRIPE_NOT_CONFIGURED",
       });
       return;
@@ -3176,31 +3191,281 @@ Instructions:
     }
   });
 
+  // --- IN-APP HELP CHAT ENDPOINT (POST /api/help/chat) ---
+  // Works for both guests and logged-in users (no subscription required).
+  // In-memory rate limit: max 10 requests/minute and 60/day per IP and per UID (if authenticated).
+  const helpRateBuckets = new Map<string, number[]>();
+  const HELP_LIMIT_PER_MIN = 10;
+  const HELP_LIMIT_PER_DAY = 60;
+  const ONE_MIN_MS = 60 * 1000;
+  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
+  function checkAndRecordHelpRateLimit(keys: string[]): {
+    allowed: boolean;
+    retryAfterSeconds: number;
+  } {
+    const now = Date.now();
+    // Periodically prune expired keys when map grows
+    if (helpRateBuckets.size > 1500) {
+      for (const [k, timestamps] of helpRateBuckets.entries()) {
+        const recent = timestamps.filter((ts) => now - ts < ONE_DAY_MS);
+        if (recent.length === 0) {
+          helpRateBuckets.delete(k);
+        } else {
+          helpRateBuckets.set(k, recent);
+        }
+      }
+    }
+
+    for (const key of keys) {
+      const existing = helpRateBuckets.get(key) || [];
+      const dayTimestamps = existing.filter((ts) => now - ts < ONE_DAY_MS);
+      const minTimestamps = dayTimestamps.filter((ts) => now - ts < ONE_MIN_MS);
+
+      if (minTimestamps.length >= HELP_LIMIT_PER_MIN) {
+        const oldestInMin = minTimestamps[0] || now;
+        const retrySec = Math.max(2, Math.ceil((ONE_MIN_MS - (now - oldestInMin)) / 1000));
+        return { allowed: false, retryAfterSeconds: retrySec };
+      }
+
+      if (dayTimestamps.length >= HELP_LIMIT_PER_DAY) {
+        return { allowed: false, retryAfterSeconds: 60 };
+      }
+    }
+
+    for (const key of keys) {
+      const existing = helpRateBuckets.get(key) || [];
+      const dayTimestamps = existing.filter((ts) => now - ts < ONE_DAY_MS);
+      dayTimestamps.push(now);
+      helpRateBuckets.set(key, dayTimestamps);
+    }
+
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
+
+  function inferHelpSources(locale: HelpLocale, queryAndReply: string): string[] {
+    const pack = HELP_KNOWLEDGE[locale] || HELP_KNOWLEDGE.en;
+    const lower = queryAndReply.toLowerCase();
+    const matched = new Set<string>();
+
+    for (const topic of pack.topics) {
+      const titleWords = topic.title
+        .toLowerCase()
+        .split(/[^a-z0-9ąćęłńóśźżăâîșț]+/i)
+        .filter((w) => w.length >= 4);
+      if (titleWords.some((w) => lower.includes(w))) {
+        matched.add(topic.source);
+      }
+    }
+
+    if (matched.size === 0) {
+      matched.add("src/components/TermsPrivacyModal.tsx");
+    }
+
+    return Array.from(matched).slice(0, 3);
+  }
+
+  app.post("/api/help/chat", async (req, res) => {
+    try {
+      const body = req.body;
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        res.status(400).json({ error: "Invalid request payload." });
+        return;
+      }
+
+      const allowedKeys = new Set(["message", "locale", "history"]);
+      for (const k of Object.keys(body)) {
+        if (!allowedKeys.has(k)) {
+          res.status(400).json({ error: `Unexpected field: ${k}` });
+          return;
+        }
+      }
+
+      const rawMessage = typeof body.message === "string" ? body.message.trim() : "";
+      if (!rawMessage || rawMessage.length < 1 || rawMessage.length > 500) {
+        res.status(400).json({
+          error: "Message must be a non-empty string between 1 and 500 characters.",
+        });
+        return;
+      }
+
+      const rawLocale = body.locale;
+      if (rawLocale !== "en" && rawLocale !== "pl" && rawLocale !== "ro") {
+        res.status(400).json({
+          error: "Invalid locale. Must be 'en', 'pl', or 'ro'.",
+        });
+        return;
+      }
+      const locale: HelpLocale = rawLocale;
+
+      const validatedHistory: { role: "user" | "model"; text: string }[] = [];
+      if (body.history !== undefined) {
+        if (!Array.isArray(body.history) || body.history.length > 6) {
+          res.status(400).json({
+            error: "History must be an array with at most 6 turns.",
+          });
+          return;
+        }
+        for (const item of body.history) {
+          if (!item || typeof item !== "object" || Array.isArray(item)) {
+            res.status(400).json({ error: "Invalid history entry." });
+            return;
+          }
+          const role = item.role;
+          const text = typeof item.text === "string" ? item.text.trim() : "";
+          if ((role !== "user" && role !== "model") || text.length < 1 || text.length > 500) {
+            res.status(400).json({
+              error: "Each history turn must have role 'user' or 'model' and text 1–500 chars.",
+            });
+            return;
+          }
+          validatedHistory.push({ role, text });
+        }
+      }
+
+      // Extract client IP from X-Forwarded-For first value or socket remoteAddress
+      const forwardedHeader = String(req.headers["x-forwarded-for"] || "");
+      const firstForwardedIp = forwardedHeader.split(",")[0]?.trim();
+      const clientIp = firstForwardedIp || req.socket?.remoteAddress || "unknown_ip";
+
+      // Optionally verify Firebase Bearer token if provided (never required)
+      let optionalUid: string | null = null;
+      const authHeader = String(req.headers.authorization || "").trim();
+      if (authHeader.startsWith("Bearer ")) {
+        const idToken = authHeader.slice(7).trim();
+        const adminAuth = getFirebaseAdminAuth();
+        if (idToken && idToken.length <= 8192 && adminAuth) {
+          try {
+            const decoded = await adminAuth.verifyIdToken(idToken);
+            if (isValidFirebaseUid(decoded.uid)) {
+              optionalUid = decoded.uid;
+            }
+          } catch {
+            // Optional auth token invalid/expired — treat as guest without failing Help chat
+          }
+        }
+      }
+
+      const rateKeys = [`ip:${clientIp}`];
+      if (optionalUid) {
+        rateKeys.push(`uid:${optionalUid}`);
+      }
+
+      const rateCheck = checkAndRecordHelpRateLimit(rateKeys);
+      if (!rateCheck.allowed) {
+        sendRateLimitResponse(res, rateCheck.retryAfterSeconds);
+        return;
+      }
+
+      const hasContactAdminKeyword = detectContactAdminIntent(rawMessage);
+      const ai = getAiClient();
+      const systemPrompt = buildHelpSystemPrompt(locale);
+
+      const contents = [
+        ...validatedHistory.map((turn) => ({
+          role: turn.role,
+          parts: [{ text: turn.text }],
+        })),
+        {
+          role: "user" as const,
+          parts: [{ text: rawMessage }],
+        },
+      ];
+
+      let modelReply = "";
+
+      if (ai) {
+        try {
+          const response = await callGeminiWithBackoff(
+            async () => {
+              try {
+                return await ai.models.generateContent({
+                  model: "gemini-3.1-flash-lite",
+                  contents,
+                  config: {
+                    systemInstruction: systemPrompt,
+                    temperature: 0.2,
+                    maxOutputTokens: 320,
+                  },
+                });
+              } catch (innerErr: any) {
+                if (isRateLimitError(innerErr)) throw innerErr;
+                return await ai.models.generateContent({
+                  model: "gemini-4-hydrogen",
+                  contents,
+                  config: {
+                    systemInstruction: systemPrompt,
+                    thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                    maxOutputTokens: 320,
+                  },
+                });
+              }
+            },
+            { maxRetries: 1, endpointLabel: "help-chat" }
+          );
+          modelReply = String(response.text || "").trim();
+        } catch (err: any) {
+          if (isRateLimitError(err)) {
+            const retrySec =
+              err instanceof GeminiRateLimitError
+                ? err.retryAfterSeconds
+                : extractRetryAfterSeconds(err, 8);
+            sendRateLimitResponse(res, retrySec);
+            return;
+          }
+          console.error("[Help Chat] Upstream generation error count=1:", err?.status || err?.code || "ERR");
+        }
+      }
+
+      const hadContactTag = /\[CONTACT_ADMIN\]/i.test(modelReply);
+      let cleanedReply = modelReply
+        .replace(/\[CONTACT_ADMIN\]/gi, "")
+        .replace(/\[COMPANY NAME\]|\[REGISTERED ADDRESS\]|\[DATE TO BE CONFIRMED\]/gi, "")
+        .trim();
+
+      if (!cleanedReply) {
+        if (hasContactAdminKeyword) {
+          cleanedReply =
+            locale === "pl"
+              ? "Możesz wysłać wiadomość bezpośrednio do administratora za pomocą formularza poniżej, kliknąć ikonę Wiadomości i Wsparcie w górnym pasku aplikacji lub napisać na contact@askelon.uk."
+              : locale === "ro"
+              ? "Poți trimite un mesaj direct administratorului folosind formularul de mai jos, din Mesaje și Suport în antetul aplicației sau pe email la contact@askelon.uk."
+              : "You can send a message directly to the administrator using the form below, open Messages & Support in the app header, or email contact@askelon.uk.";
+        } else {
+          cleanedReply =
+            locale === "pl"
+              ? "Nie mam tej informacji w bazie Pomocy. Napisz do nas w sekcji Wiadomości i Wsparcie w górnym pasku aplikacji lub wyślij e-mail na contact@askelon.uk."
+              : locale === "ro"
+              ? "Nu am această informație în baza de Ajutor. Scrie-ne în Mesaje și Suport din antetul aplicației sau trimite un email la contact@askelon.uk."
+              : "I don't have that information right now. Please write to us in Messages & Support in the app header, or email contact@askelon.uk.";
+        }
+      }
+
+      const action: "contact_admin" | undefined =
+        hadContactTag || hasContactAdminKeyword ? "contact_admin" : undefined;
+
+      const source = inferHelpSources(locale, `${rawMessage} ${cleanedReply}`);
+
+      res.status(200).json({
+        reply: cleanedReply,
+        ...(action ? { action } : {}),
+        source,
+      });
+    } catch {
+      res.status(500).json({
+        error: "Unable to process Help request at this moment.",
+      });
+    }
+  });
+
   const distPath = path.resolve(__dirname, "dist");
   const isProduction =
     process.env.NODE_ENV === "production" || process.env.npm_lifecycle_event === "start";
 
-  const mountProductionStatic = () => {
-    app.use(express.static(distPath));
-    app.get(/.*/, (req, res) => {
-      if (req.path.startsWith("/api/")) {
-        res.status(404).json({ error: "API route not found" });
-        return;
-      }
-      const indexFile = path.join(distPath, "index.html");
-      if (fs.existsSync(indexFile)) {
-        res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
-        res.sendFile(indexFile);
-      } else {
-        res.status(503).send("Application build not found. Run npm run build first.");
-      }
-    });
-  };
-
-  if (!isProduction) {
-    // Self-destructing Service Worker in dev mode: immediately replaces & unregisters any previously
-    // installed dev-sw.js / sw.js so browsers never stay stuck on stale Workbox precached HTML.
-    const DEV_SW_CLEANUP_SCRIPT = `
+  // Self-destructing Service Worker in both dev and production preview modes:
+  // immediately replaces & unregisters any previously installed dev-sw.js / sw.js
+  // so browsers never stay stuck on stale Workbox precached HTML.
+  const SW_CLEANUP_SCRIPT = `
 self.addEventListener("install", () => {
   self.skipWaiting();
 });
@@ -3233,18 +3498,37 @@ self.addEventListener("activate", (event) => {
 });
 `.trim();
 
-    app.get(["/dev-sw.js", "/sw.js"], (_req, res) => {
-      res.setHeader("Content-Type", "application/javascript; charset=utf-8");
-      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
-      res.setHeader("Service-Worker-Allowed", "/");
-      res.status(200).send(DEV_SW_CLEANUP_SCRIPT);
-    });
+  app.get(["/dev-sw.js", "/sw.js"], (_req, res) => {
+    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    res.setHeader("Service-Worker-Allowed", "/");
+    res.status(200).send(SW_CLEANUP_SCRIPT);
+  });
 
-    app.get(["/registerSW.js", "/suppress-warnings.js", /^\/workbox-[^/]+\.js$/], (_req, res) => {
-      res.setHeader("Content-Type", "application/javascript; charset=utf-8");
-      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
-      res.status(200).send("// Service worker disabled in development mode\n");
+  app.get(["/registerSW.js", "/suppress-warnings.js", /^\/workbox-[^/]+\.js$/], (_req, res) => {
+    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    res.status(200).send("// Service worker disabled in preview mode\n");
+  });
+
+  const mountProductionStatic = () => {
+    app.use(express.static(distPath));
+    app.get(/.*/, (req, res) => {
+      if (req.path.startsWith("/api/")) {
+        res.status(404).json({ error: "API route not found" });
+        return;
+      }
+      const indexFile = path.join(distPath, "index.html");
+      if (fs.existsSync(indexFile)) {
+        res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+        res.sendFile(indexFile);
+      } else {
+        res.status(503).send("Application build not found. Run npm run build first.");
+      }
     });
+  };
+
+  if (!isProduction) {
 
     app.get("/manifest.webmanifest", (_req, res) => {
       res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
@@ -3321,10 +3605,10 @@ self.addEventListener("activate", (event) => {
 
   httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`Ask Elon server running on http://0.0.0.0:${PORT}`);
-    const stripeStatus = validateStripeTestConfig();
+    const stripeStatus = validateStripeConfig();
     if (stripeStatus.ready) {
       console.log(
-        `[Stripe Config] TEST mode enabled (priceConfigured=${Boolean(stripeStatus.priceId)}, webhookSecretConfigured=${stripeStatus.webhookSecretConfigured}, appUrlConfigured=${Boolean(stripeStatus.appUrl)}).`
+        `[Stripe Config] Ready (priceConfigured=${Boolean(stripeStatus.priceId)}, webhookSecretConfigured=${stripeStatus.webhookSecretConfigured}, appUrlConfigured=${Boolean(stripeStatus.appUrl)}).`
       );
     }
   });

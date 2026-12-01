@@ -20,6 +20,7 @@ import {
 import { Locale } from "../types";
 import { Tooltip } from "./Tooltip";
 import { PWAInstallButton } from "./PWAInstallButton";
+import { subscribeUserSupportMessages } from "../services/supportMessagesService";
 
 const CountryFlagSvg: React.FC<{ code: Locale; className?: string }> = ({
   code,
@@ -123,7 +124,24 @@ export const Header: React.FC = () => {
       .slice(0, 2)
       .toUpperCase() || "AE";
 
-  const unreadCount = broadcastMessages.filter((m) => m.unread).length;
+  const [unreadSupportReplies, setUnreadSupportReplies] = useState(0);
+
+  useEffect(() => {
+    if (!firebaseUser?.uid) {
+      setUnreadSupportReplies(0);
+      return;
+    }
+    const unsub = subscribeUserSupportMessages(firebaseUser.uid, (items) => {
+      const unread = items.filter(
+        (m) => m.status === "answered" && Boolean(m.adminReply) && !m.userReadReply
+      ).length;
+      setUnreadSupportReplies(unread);
+    });
+    return () => unsub();
+  }, [firebaseUser?.uid]);
+
+  const unreadCount =
+    broadcastMessages.filter((m) => m.unread).length + unreadSupportReplies;
 
   const locales: { code: Locale; label: string; name: string }[] = [
     { code: "pl", label: "PL", name: "Polski" },

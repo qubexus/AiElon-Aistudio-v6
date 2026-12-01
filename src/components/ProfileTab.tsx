@@ -7,6 +7,11 @@ import {
   navigateToStripeUrl,
 } from "../services/paymentService";
 import {
+  formatLocaleDate,
+  localizeNoteCategory,
+  stripTechnicalPrefix,
+} from "../i18n/translations";
+import {
   User,
   FileCheck,
   StickyNote,
@@ -22,7 +27,6 @@ import {
   AlertTriangle,
   XCircle,
   Plus,
-  Building2,
   Calendar,
   Volume2,
   Sun,
@@ -103,14 +107,7 @@ export const ProfileTab: React.FC = () => {
       }
     } catch (err: any) {
       console.error("[Stripe Portal] Failed to open portal:", err);
-      showToast(
-        err?.message ||
-          (locale === "pl"
-            ? "Nie udało się otworzyć portalu subskrypcji Stripe."
-            : locale === "ro"
-            ? "Nu s-a putut deschide portalul Stripe."
-            : "Could not open Stripe Billing Portal.")
-      );
+      showToast(err?.message || t("profileStripePortalErr"));
     } finally {
       setIsOpeningPortal(false);
     }
@@ -118,24 +115,17 @@ export const ProfileTab: React.FC = () => {
 
   const formattedPaidUntil = useMemo(() => {
     if (!paidUntil) return "—";
-    try {
-      const d = new Date(paidUntil);
-      if (Number.isNaN(d.getTime())) return paidUntil;
-      return d.toLocaleDateString(
-        locale === "pl" ? "pl-PL" : locale === "ro" ? "ro-RO" : "en-GB",
-        { day: "2-digit", month: "long", year: "numeric" }
-      );
-    } catch {
-      return paidUntil;
-    }
+    return formatLocaleDate(paidUntil, locale);
   }, [paidUntil, locale]);
 
   // Form states for user details
-  const [fullName, setFullName] = useState(user.fullName);
+  const [fullName, setFullName] = useState(stripTechnicalPrefix(user.fullName));
   const [email, setEmail] = useState(user.email);
   const [phone, setPhone] = useState(user.phone || "");
   const [homeAddress, setHomeAddress] = useState(user.homeAddress || "");
-  const [employerName, setEmployerName] = useState(user.employerName);
+  const [employerName, setEmployerName] = useState(
+    stripTechnicalPrefix(user.employerName)
+  );
   const [companyNumber, setCompanyNumber] = useState(user.companyNumber);
   const [employerAddress, setEmployerAddress] = useState(user.employerAddress);
   const [jobTitle, setJobTitle] = useState(user.jobTitle);
@@ -146,11 +136,11 @@ export const ProfileTab: React.FC = () => {
 
   // Sync when employer lookup updates user
   useEffect(() => {
-    setFullName(user.fullName);
+    setFullName(stripTechnicalPrefix(user.fullName));
     setEmail(user.email);
     setPhone(user.phone || "");
     setHomeAddress(user.homeAddress || "");
-    setEmployerName(user.employerName);
+    setEmployerName(stripTechnicalPrefix(user.employerName));
     setCompanyNumber(user.companyNumber);
     setEmployerAddress(user.employerAddress);
     setJobTitle(user.jobTitle);
@@ -163,7 +153,7 @@ export const ProfileTab: React.FC = () => {
   // Note creation states
   const [noteTitle, setNoteTitle] = useState("");
   const [noteDesc, setNoteDesc] = useState("");
-  const [noteCategory, setNoteCategory] = useState("Godziny i Grafik");
+  const [noteCategory, setNoteCategory] = useState(t("profileNoteCatHours"));
 
   // Profile completeness calculation
   const completeness = useMemo(() => {
@@ -184,11 +174,11 @@ export const ProfileTab: React.FC = () => {
   const handleSaveDetails = (e: React.FormEvent) => {
     e.preventDefault();
     updateUser({
-      fullName,
+      fullName: stripTechnicalPrefix(fullName),
       email,
       phone,
       homeAddress,
-      employerName,
+      employerName: stripTechnicalPrefix(employerName),
       companyNumber,
       employerAddress,
       jobTitle,
@@ -204,9 +194,14 @@ export const ProfileTab: React.FC = () => {
   const [isAnalyzingUpload, setIsAnalyzingUpload] = useState(false);
   const [analyzingFileName, setAnalyzingFileName] = useState<string>("");
   const [isDragOverDocs, setIsDragOverDocs] = useState(false);
-  const [selectedDocTagFilter, setSelectedDocTagFilter] = useState<"ALL" | DocumentCategoryTag>("ALL");
+  const [selectedDocTagFilter, setSelectedDocTagFilter] = useState<
+    "ALL" | DocumentCategoryTag
+  >("ALL");
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
-  const [previewImageDoc, setPreviewImageDoc] = useState<{ name: string; url: string } | null>(null);
+  const [previewImageDoc, setPreviewImageDoc] = useState<{
+    name: string;
+    url: string;
+  } | null>(null);
 
   const processUploadedFileOrBlob = async (
     fileOrBlob: File | Blob,
@@ -229,7 +224,7 @@ export const ProfileTab: React.FC = () => {
       });
 
       addDocument({
-        name: result.fileName,
+        name: stripTechnicalPrefix(result.fileName),
         type: result.detectionMeta.mappedType,
         categoryTag: result.detectionMeta.categoryTag,
         uploadSource: sourceMethod === "camera" ? "camera" : "system",
@@ -239,30 +234,27 @@ export const ProfileTab: React.FC = () => {
         fileSize: result.fileSize,
       });
 
-      if (result.serverNotice && result.detectionMeta.analysisMethod === "content_heuristic") {
+      if (
+        result.serverNotice &&
+        result.detectionMeta.analysisMethod === "content_heuristic"
+      ) {
         setUploadNotice(
-          locale === "pl"
-            ? `Sklasyfikowano lokalnie na podstawie analizy treści i nagłówków pliku (${result.detectionMeta.categoryTag}). Analiza AI niedostępna: ${result.serverNotice}`
-            : locale === "ro"
-            ? `Clasificat local prin analiza conținutului (${result.detectionMeta.categoryTag}). AI indisponibil: ${result.serverNotice}`
-            : `Classified locally via file content & byte inspection (${result.detectionMeta.categoryTag}). AI vision unavailable: ${result.serverNotice}`
+          `${t("profileLocalClassifyNotice")} (${result.detectionMeta.categoryTag}). ${t(
+            "profileAiUnavailableLabel"
+          )}: ${result.serverNotice}`
         );
       }
     } catch {
-      showToast(
-        locale === "pl"
-          ? "Nie udało się odczytać pliku do analizy."
-          : locale === "ro"
-          ? "Nu s-a putut citi fișierul."
-          : "Could not read file for analysis."
-      );
+      showToast(t("profileFileReadErr"));
     } finally {
       setIsAnalyzingUpload(false);
       setAnalyzingFileName("");
     }
   };
 
-  const handleSystemFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleSystemFileSelect = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
     const files = Array.from(e.target.files || []);
     e.target.value = "";
     for (const file of files) {
@@ -283,7 +275,8 @@ export const ProfileTab: React.FC = () => {
   const docTagCounts = useMemo(() => {
     const counts: Partial<Record<DocumentCategoryTag, number>> = {};
     for (const d of documents) {
-      const resolved = d.categoryTag || getDefaultCategoryTagForType(d.type, d.mimeType);
+      const resolved =
+        d.categoryTag || getDefaultCategoryTagForType(d.type, d.mimeType);
       counts[resolved] = (counts[resolved] || 0) + 1;
     }
     return counts;
@@ -292,7 +285,8 @@ export const ProfileTab: React.FC = () => {
   const filteredDocuments = useMemo(() => {
     if (selectedDocTagFilter === "ALL") return documents;
     return documents.filter((d) => {
-      const resolved = d.categoryTag || getDefaultCategoryTagForType(d.type, d.mimeType);
+      const resolved =
+        d.categoryTag || getDefaultCategoryTagForType(d.type, d.mimeType);
       return resolved === selectedDocTagFilter;
     });
   }, [documents, selectedDocTagFilter]);
@@ -307,7 +301,7 @@ export const ProfileTab: React.FC = () => {
 
   const { setActiveTab } = useApp();
   const formattedMembershipName = useMemo(() => {
-    const raw = (user.fullName || "Marek Nowak").trim();
+    const raw = stripTechnicalPrefix(user.fullName || "Marek Nowak").trim();
     const parts = raw.split(/\s+/);
     if (parts.length <= 1) return raw;
     const first = parts[0];
@@ -317,41 +311,45 @@ export const ProfileTab: React.FC = () => {
 
   const showcaseNotes = useMemo(() => {
     const defaults = [
-      { id: "n1", title: "Kierownik", description: "John Smith" },
-      { id: "n2", title: "Zmiana nocna", description: "Od 22:00, 4 noce w tygodniu" },
-      { id: "n3", title: "Umowa", description: "Zero-hours, od marca" },
+      {
+        id: "n1",
+        title: t("profileDefaultNote1Title"),
+        description: t("profileDefaultNote1Desc"),
+      },
+      {
+        id: "n2",
+        title: t("profileDefaultNote2Title"),
+        description: t("profileDefaultNote2Desc"),
+      },
+      {
+        id: "n3",
+        title: t("profileDefaultNote3Title"),
+        description: t("profileDefaultNote3Desc"),
+      },
     ];
     if (notes.length >= 3) {
       return notes.slice(0, 3).map((n) => ({
         id: n.id,
-        title: n.title,
-        description: n.description,
+        title: stripTechnicalPrefix(n.title),
+        description: stripTechnicalPrefix(n.description),
       }));
     }
     return defaults;
-  }, [notes]);
+  }, [notes, t]);
 
   return (
     <div className="p-4 sm:p-6 space-y-6">
       {/* ====================================================================
-          NOTATKI I KARTA PRO + KARTA CZŁONKOWSKA ask Elon (Specyfikacja)
+          NOTES & PRO MEMBERSHIP CARD SECTION
           ==================================================================== */}
       <section className="space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
           <div>
             <h1 className="title-section text-xl sm:text-2xl font-extrabold text-[var(--text-primary)]">
-              {locale === "pl"
-                ? "Notatki i karta PRO"
-                : locale === "ro"
-                ? "Notițe și cardul PRO"
-                : "Notes & PRO Membership Card"}
+              {t("profileHeroHeading")}
             </h1>
             <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-0.5">
-              {locale === "pl"
-                ? "Elon pamięta, co ważne – nie musisz powtarzać"
-                : locale === "ro"
-                ? "Elon reține ce e important – nu trebuie să repeți"
-                : "Elon remembers what matters – no need to repeat yourself"}
+              {t("profileHeroSub")}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -359,15 +357,14 @@ export const ProfileTab: React.FC = () => {
               <span className="part-ask">ask</span>
               <span className="part-elon">Elon</span>
             </span>
-            <span className="badge-demo-pill">DEMO</span>
           </div>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* Left 7 Cols: NOTATKI 2x2 Grid */}
+          {/* Left 7 Cols: NOTES 2x2 Grid */}
           <div className="lg:col-span-7 space-y-2">
             <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)] px-0.5">
-              {locale === "pl" ? "NOTATKI" : locale === "ro" ? "NOTIȚE" : "NOTES"}
+              {t("profileNotesGridLabel")}
             </div>
             <div className="grid grid-cols-2 gap-3">
               {showcaseNotes.map((item) => (
@@ -384,7 +381,7 @@ export const ProfileTab: React.FC = () => {
                 </div>
               ))}
 
-              {/* 4th Card: Dodaj notatkę */}
+              {/* 4th Card: Add note */}
               <button
                 type="button"
                 onClick={() => setProfileSubTab("notes")}
@@ -403,23 +400,18 @@ export const ProfileTab: React.FC = () => {
                   </svg>
                 </div>
                 <span className="text-xs sm:text-sm font-bold text-[var(--accent-orange)]">
-                  {locale === "pl"
-                    ? "Dodaj notatkę"
-                    : locale === "ro"
-                    ? "Adaugă notiță"
-                    : "Add note"}
+                  {t("profileAddNoteCardBtn")}
                 </span>
               </button>
             </div>
           </div>
 
-          {/* Right 5 Cols: KARTA CZŁONKOWSKA ask Elon + Zacznij z PRO */}
+          {/* Right 5 Cols: ask Elon MEMBERSHIP CARD + Start with PRO */}
           <div className="lg:col-span-5 space-y-3.5">
-            {/* KARTA CZŁONKOWSKA ask Elon (with robot head watermark) */}
             <div className="chat-bubble-elon rounded-2xl p-4 sm:p-5 space-y-3 border border-[var(--border-color)] shadow-xs">
               <div className="relative z-10 space-y-2.5">
                 <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                  KARTA CZŁONKOWSKA{" "}
+                  {t("profileMembershipCardTitle")}{" "}
                   <span className="logo-ask-elon text-xs ml-0.5">
                     <span className="part-ask">ask</span>
                     <span className="part-elon">Elon</span>
@@ -430,59 +422,41 @@ export const ProfileTab: React.FC = () => {
                   {formattedMembershipName}
                 </div>
 
-                {/* Badges Row: ★ PRO | PL | DEMO */}
+                {/* Badges Row: ★ PRO | Active Locale */}
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FDE6CE] dark:bg-[#3A2E25] text-[#9A4D06] dark:text-[#FBB063] text-[11px] font-extrabold">
                     <span>★</span>
                     <span>PRO</span>
                   </span>
 
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-[#141B23] border border-[var(--border-color)] text-[var(--text-primary)] text-[11px] font-bold">
-                    <svg viewBox="0 0 24 16" className="w-3.5 h-2.5 rounded-[2px] shrink-0" aria-hidden="true">
-                      <rect width="24" height="8" y="0" fill="#FFFFFF" />
-                      <rect width="24" height="8" y="8" fill="#DC143C" />
-                    </svg>
-                    <span>PL</span>
-                  </span>
-
-                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-[#141B23] border border-[var(--border-color)] text-[var(--text-secondary)] text-[11px] font-bold uppercase">
-                    DEMO
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-[#141B23] border border-[var(--border-color)] text-[var(--text-primary)] text-[11px] font-bold uppercase">
+                    <span>{locale.toUpperCase()}</span>
                   </span>
                 </div>
 
                 {/* Account Number in DM Mono */}
                 <div className="pt-1">
                   <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                    W KONTA
+                    {t("profileAccountNumberLabel")}
                   </div>
                   <div className="font-mono text-sm sm:text-base font-bold text-[var(--text-primary)] tracking-wide mt-0.5">
                     {user.accountId || "MN 2609 0000 9 T"}
                   </div>
                   <div className="text-xs text-[var(--text-secondary)] mt-0.5">
-                    {locale === "pl"
-                      ? `Członek od ${user.registeredAt || "09.2026"}`
-                      : `Member since ${user.registeredAt || "09.2026"}`}
+                    {t("profileMemberSincePrefix")} {user.registeredAt || "09.2026"}
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* Zacznij z PRO – £9,99 miesięcznie Card */}
+            {/* Start with PRO Card */}
             <div className="card-module space-y-3 shadow-xs">
               <div>
                 <h3 className="text-base sm:text-lg font-extrabold text-[var(--text-primary)]">
-                  {locale === "pl"
-                    ? "Zacznij z PRO – £9,99 miesięcznie"
-                    : locale === "ro"
-                    ? "Începe cu PRO – £9,99 lunar"
-                    : "Start with PRO – £9.99 / month"}
+                  {t("profileStartProHeading")}
                 </h3>
                 <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-1 leading-relaxed">
-                  {locale === "pl"
-                    ? "W PRO: rozmowy z Elonem, prowadzenie spraw, pisma do HR i notatki."
-                    : locale === "ro"
-                    ? "În PRO: conversații cu Elon, dosare, scrisori către HR și notițe."
-                    : "Included in PRO: unlimited Elon chats, case management, HR letters & notes."}
+                  {t("profileStartProDesc")}
                 </p>
               </div>
 
@@ -493,7 +467,7 @@ export const ProfileTab: React.FC = () => {
                   className="min-h-[44px] px-4 py-2 rounded-full border border-[var(--border-color)] bg-[var(--bg-surface)] hover:bg-[var(--bg-header-accent)] text-xs sm:text-sm font-bold text-[var(--text-primary)] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <span>←</span>
-                  <span>{locale === "pl" ? "Wstecz" : locale === "ro" ? "Înapoi" : "Back"}</span>
+                  <span>{t("chatBackBtn")}</span>
                 </button>
 
                 <button
@@ -501,13 +475,7 @@ export const ProfileTab: React.FC = () => {
                   onClick={() => setIsPaywallModalOpen(true)}
                   className="btn-primary flex-1 text-xs sm:text-sm gap-1.5"
                 >
-                  <span>
-                    {locale === "pl"
-                      ? "Zacznij z PRO"
-                      : locale === "ro"
-                      ? "Începe cu PRO"
-                      : "Start with PRO"}
-                  </span>
+                  <span>{t("profileStartProBtn")}</span>
                   <span>→</span>
                 </button>
               </div>
@@ -521,12 +489,12 @@ export const ProfileTab: React.FC = () => {
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-start sm:items-center gap-4">
             <div className="w-14 h-14 rounded-2xl bg-[#1D6852]/15 border border-[#38B28B]/30 flex items-center justify-center text-[#1D6852] dark:text-[#38B28B] font-bold text-xl shrink-0">
-              {user.fullName ? user.fullName.charAt(0).toUpperCase() : "U"}
+              {user.fullName ? stripTechnicalPrefix(user.fullName).charAt(0).toUpperCase() : "U"}
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-lg font-bold text-slate-900 dark:text-[#F1F5F9]">
-                  {user.fullName}
+                  {stripTechnicalPrefix(user.fullName)}
                 </h2>
                 <span
                   className={`text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-md border ${
@@ -539,7 +507,8 @@ export const ProfileTab: React.FC = () => {
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-[#94A3B8] mt-0.5">
-                {user.jobTitle} · {user.employerName}
+                {stripTechnicalPrefix(user.jobTitle)} ·{" "}
+                {stripTechnicalPrefix(user.employerName)}
               </p>
 
               {/* Profile Completeness Meter */}
@@ -551,11 +520,7 @@ export const ProfileTab: React.FC = () => {
                   />
                 </div>
                 <span className="text-[11px] font-semibold text-slate-600 dark:text-[#94A3B8] tabular-nums">
-                  {locale === "pl"
-                    ? `Kompletność akt: ${completeness}%`
-                    : locale === "ro"
-                    ? `Profil complet: ${completeness}%`
-                    : `Dossier completeness: ${completeness}%`}
+                  {t("profileCompletenessPrefix")}: {completeness}%
                 </span>
               </div>
             </div>
@@ -563,37 +528,24 @@ export const ProfileTab: React.FC = () => {
 
           {/* Right Quick Actions: Theme Switcher + Voice + PRO */}
           <div className="flex flex-wrap items-center gap-2">
-            {/* Accessible Theme Switcher in Profile Header */}
             <button
               onClick={toggleThemeMode}
               className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-[#1A243B] hover:bg-slate-200/80 dark:hover:bg-[#1E2942] border border-slate-200/80 dark:border-white/10 text-slate-800 dark:text-[#F1F5F9] text-xs font-semibold transition-all whitespace-nowrap shrink-0"
               title={
                 themeMode === "dark"
-                  ? "Przełącz na jasny motyw o wysokim kontraście"
-                  : "Przełącz na ciemny motyw Chancery Slate"
+                  ? t("profileSwitchLightTitle")
+                  : t("profileSwitchDarkTitle")
               }
             >
               {themeMode === "dark" ? (
                 <>
                   <Sun className="w-4 h-4 text-[#D97724]" />
-                  <span>
-                    {locale === "pl"
-                      ? "Tryb Dzienny (Jasny)"
-                      : locale === "ro"
-                      ? "Mod Zi (Luminos)"
-                      : "Daylight Mode (Light)"}
-                  </span>
+                  <span>{t("profileDaylightModeBtn")}</span>
                 </>
               ) : (
                 <>
                   <Moon className="w-4 h-4 text-[#1D6852]" />
-                  <span>
-                    {locale === "pl"
-                      ? "Tryb Nocny (Ciemny)"
-                      : locale === "ro"
-                      ? "Mod Noapte (Întunecat)"
-                      : "Chancery Dark Mode"}
-                  </span>
+                  <span>{t("profileDarkModeBtn")}</span>
                 </>
               )}
             </button>
@@ -603,13 +555,7 @@ export const ProfileTab: React.FC = () => {
               className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-[#1A243B] hover:bg-slate-200/80 dark:hover:bg-[#1E2942] border border-slate-200/80 dark:border-white/10 text-slate-800 dark:text-[#F1F5F9] text-xs font-semibold transition-all whitespace-nowrap shrink-0"
             >
               <Volume2 className="w-4 h-4 text-[#38B28B]" />
-              <span>
-                {locale === "pl"
-                  ? "Głos Elona"
-                  : locale === "ro"
-                  ? "Vocea lui Elon"
-                  : "Elon Voice"}
-              </span>
+              <span>{t("profileElonVoiceBtn")}</span>
             </button>
 
             {!user.isPro && (
@@ -678,13 +624,7 @@ export const ProfileTab: React.FC = () => {
           }`}
         >
           <Sliders className="w-4 h-4 shrink-0" />
-          <span>
-            {locale === "pl"
-              ? "Wygląd i Ustawienia"
-              : locale === "ro"
-              ? "Temă & Setări"
-              : "Theme & Settings"}
-          </span>
+          <span>{t("profileTabSettings")}</span>
         </button>
       </div>
 
@@ -700,16 +640,10 @@ export const ProfileTab: React.FC = () => {
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-[#F1F5F9]">
-                    {locale === "pl"
-                      ? "1. Dane osobowe i korespondencyjne"
-                      : locale === "ro"
-                      ? "1. Date personale și de corespondență"
-                      : "1. Personal & Correspondence Details"}
+                    {t("profileSection1Heading")}
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-[#94A3B8]">
-                    {locale === "pl"
-                      ? "Używane automatycznie w nagłówkach pism prawnych UK"
-                      : "Automatically inserted into formal UK legal correspondence"}
+                    {t("profileSection1Sub")}
                   </p>
                 </div>
               </div>
@@ -743,7 +677,7 @@ export const ProfileTab: React.FC = () => {
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 dark:text-[#94A3B8] mb-1.5 flex items-center gap-1">
                       <Phone className="w-3 h-3 text-[#38B28B]" />
-                      {locale === "pl" ? "Telefon brytyjski (UK)" : "UK Phone Number"}
+                      {t("profileUkPhoneLabel")}
                     </label>
                     <input
                       type="text"
@@ -758,15 +692,13 @@ export const ProfileTab: React.FC = () => {
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-[#94A3B8] mb-1.5 flex items-center gap-1">
                     <MapPin className="w-3 h-3 text-[#38B28B]" />
-                    {locale === "pl"
-                      ? "Adres zamieszkania w UK (z kodem pocztowym)"
-                      : "UK Home Address (with Postcode)"}
+                    {t("profileUkHomeAddrLabel")}
                   </label>
                   <input
                     type="text"
                     value={homeAddress}
                     onChange={(e) => setHomeAddress(e.target.value)}
-                    placeholder="np. 24 Highfield Road, Dartford, DA1 2JS"
+                    placeholder={t("profileUkHomeAddrPlaceholder")}
                     className="w-full bg-slate-100 dark:bg-[#1A243B] border border-slate-200 dark:border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-[#F1F5F9] focus:outline-none focus:border-[#38B28B]"
                   />
                 </div>
@@ -782,16 +714,10 @@ export const ProfileTab: React.FC = () => {
                   </div>
                   <div>
                     <h3 className="text-sm font-bold text-slate-900 dark:text-[#F1F5F9]">
-                      {locale === "pl"
-                        ? "2. Pracodawca i warunki zatrudnienia"
-                        : locale === "ro"
-                        ? "2. Angajator și contract de muncă"
-                        : "2. UK Employer & Contract Terms"}
+                      {t("profileSection2Heading")}
                     </h3>
                     <p className="text-[11px] text-slate-500 dark:text-[#94A3B8]">
-                      {locale === "pl"
-                        ? "Dane z rejestru Companies House oraz stawki"
-                        : "Companies House registry & statutory pay parameters"}
+                      {t("profileSection2Sub")}
                     </p>
                   </div>
                 </div>
@@ -902,10 +828,10 @@ export const ProfileTab: React.FC = () => {
                       onChange={(e) => setContractType(e.target.value as ContractType)}
                       className="w-full bg-slate-100 dark:bg-[#1A243B] border border-slate-200 dark:border-white/10 rounded-xl px-3.5 py-2 text-sm text-slate-900 dark:text-[#F1F5F9] focus:outline-none focus:border-[#38B28B]"
                     >
-                      <option value="permanent">Full-time / Permanent</option>
-                      <option value="zero_hours">Zero-hours Contract</option>
-                      <option value="agency">Agency Worker</option>
-                      <option value="fixed_term">Fixed-term Contract</option>
+                      <option value="permanent">{t("ctPermanent")}</option>
+                      <option value="zero_hours">{t("ctZeroHours")}</option>
+                      <option value="agency">{t("ctAgency")}</option>
+                      <option value="fixed_term">{t("ctFixedTerm")}</option>
                     </select>
                   </div>
                 </div>
@@ -948,11 +874,7 @@ export const ProfileTab: React.FC = () => {
                   {t("docsHeading")}
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-[#94A3B8] max-w-2xl leading-relaxed">
-                  {locale === "pl"
-                    ? "Wgraj plik z urządzenia (PDF, skan, zdjęcie, DOCX, TXT) lub zeskanuj aparatem — system przeanalizuje treść dokumentu i automatycznie przypisze kategorię (np. PDF Paystub, Employment Contract, Letter to HR)."
-                    : locale === "ro"
-                    ? "Încarcă un fișier (PDF, imagine, DOCX, TXT) sau scanează cu camera — conținutul va fi analizat și etichetat automat (ex: PDF Paystub, Employment Contract, Letter to HR)."
-                    : "Upload from your device (PDF, image, DOCX, TXT) or scan with your camera — content analysis automatically detects the document type and assigns category tags (e.g. PDF Paystub, Employment Contract, Letter to HR)."}
+                  {t("profileDocsDesc")}
                 </p>
               </div>
 
@@ -973,13 +895,7 @@ export const ProfileTab: React.FC = () => {
                   className="flex items-center gap-1.5 bg-[#1D6852] hover:bg-[#258066] disabled:opacity-50 text-white text-xs font-extrabold px-4 py-2.5 rounded-xl transition-colors whitespace-nowrap shadow-xs cursor-pointer"
                 >
                   <Upload className="w-4 h-4 shrink-0" />
-                  <span>
-                    {locale === "pl"
-                      ? "Wgraj plik z systemu"
-                      : locale === "ro"
-                      ? "Încarcă din sistem"
-                      : "Upload System File"}
-                  </span>
+                  <span>{t("profileUploadSystemBtn")}</span>
                 </button>
 
                 <button
@@ -989,13 +905,7 @@ export const ProfileTab: React.FC = () => {
                   className="flex items-center gap-1.5 bg-[#D97724] hover:bg-[#c56a1c] disabled:opacity-50 text-black text-xs font-extrabold px-4 py-2.5 rounded-xl transition-colors whitespace-nowrap shadow-xs cursor-pointer"
                 >
                   <Camera className="w-4 h-4 shrink-0" />
-                  <span>
-                    {locale === "pl"
-                      ? "Skanuj aparatem"
-                      : locale === "ro"
-                      ? "Scanează cu camera"
-                      : "Scan via Camera"}
-                  </span>
+                  <span>{t("profileScanCameraBtn")}</span>
                 </button>
               </div>
             </div>
@@ -1004,16 +914,10 @@ export const ProfileTab: React.FC = () => {
             <div className="rounded-xl border border-dashed border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0B0F17]/60 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-[#94A3B8]">
               <div className="flex items-center gap-2">
                 <Sparkles className="w-3.5 h-3.5 text-[#38B28B] shrink-0" />
-                <span>
-                  {locale === "pl"
-                    ? "Przeciągnij i upuść pliki tutaj · Obsługiwane: PDF, JPG, PNG, WEBP, DOCX, TXT, CSV"
-                    : locale === "ro"
-                    ? "Trage și plasează fișierele aici · Formate: PDF, JPG, PNG, WEBP, DOCX, TXT"
-                    : "Drag & drop files here · Supported: PDF, JPG, PNG, WEBP, DOCX, TXT, CSV"}
-                </span>
+                <span>{t("profileDragDropHint")}</span>
               </div>
               <span className="font-mono text-[10px] text-[#38B28B] font-semibold">
-                {locale === "pl" ? "Auto-detekcja treści aktywna" : "Content Auto-Tagging Active"}
+                {t("profileAutoTaggingActive")}
               </span>
             </div>
 
@@ -1023,16 +927,10 @@ export const ProfileTab: React.FC = () => {
                 <RefreshCw className="w-4 h-4 text-[#38B28B] animate-spin shrink-0" />
                 <div className="min-w-0">
                   <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
-                    {locale === "pl"
-                      ? `Analiza treści i wykrywanie typu: ${analyzingFileName}`
-                      : locale === "ro"
-                      ? `Se analizează conținutul: ${analyzingFileName}`
-                      : `Analyzing content & detecting file type: ${analyzingFileName}`}
+                    {t("profileAnalyzingPrefix")}: {analyzingFileName}
                   </div>
                   <div className="text-[11px] text-slate-600 dark:text-[#94A3B8]">
-                    {locale === "pl"
-                      ? "Sprawdzanie sygnatur binarnych, słów kluczowych UK oraz struktury dokumentu..."
-                      : "Inspecting binary headers, text structure, and UK employment keywords..."}
+                    {t("profileAnalyzingSub")}
                   </div>
                 </div>
               </div>
@@ -1049,7 +947,7 @@ export const ProfileTab: React.FC = () => {
                   type="button"
                   onClick={() => setUploadNotice(null)}
                   className="p-0.5 hover:opacity-75 shrink-0 cursor-pointer"
-                  aria-label="Dismiss notice"
+                  aria-label={t("sentModalCloseBtn")}
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -1062,7 +960,7 @@ export const ProfileTab: React.FC = () => {
             <div className="flex items-center gap-1.5 flex-wrap px-1">
               <span className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-[#94A3B8] mr-1">
                 <Filter className="w-3 h-3 text-[#38B28B]" />
-                {locale === "pl" ? "Kategorie:" : locale === "ro" ? "Categorii:" : "Categories:"}
+                {t("profileCategoriesFilterLabel")}:
               </span>
 
               <button
@@ -1074,10 +972,12 @@ export const ProfileTab: React.FC = () => {
                     : "bg-white dark:bg-[#131B2E] text-slate-600 dark:text-[#94A3B8] border-slate-200 dark:border-white/10 hover:border-[#38B28B]/40"
                 }`}
               >
-                {locale === "pl" ? "Wszystkie" : locale === "ro" ? "Toate" : "All"} ({documents.length})
+                {t("drawerFilterAll")} ({documents.length})
               </button>
 
-              {ALL_DOCUMENT_CATEGORY_TAGS.filter((tag) => (docTagCounts[tag] || 0) > 0).map((tag) => {
+              {ALL_DOCUMENT_CATEGORY_TAGS.filter(
+                (tag) => (docTagCounts[tag] || 0) > 0
+              ).map((tag) => {
                 const isSelected = selectedDocTagFilter === tag;
                 const style = DOCUMENT_TAG_STYLES[tag];
                 return (
@@ -1085,7 +985,9 @@ export const ProfileTab: React.FC = () => {
                     key={tag}
                     type="button"
                     onClick={() =>
-                      setSelectedDocTagFilter((prev) => (prev === tag ? "ALL" : tag))
+                      setSelectedDocTagFilter((prev) =>
+                        prev === tag ? "ALL" : tag
+                      )
                     }
                     className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
                       isSelected
@@ -1095,7 +997,9 @@ export const ProfileTab: React.FC = () => {
                   >
                     <span className={`w-2 h-2 rounded-full ${style.dotClass}`} />
                     <span>{tag}</span>
-                    <span className="font-mono text-[10px] opacity-80">({docTagCounts[tag]})</span>
+                    <span className="font-mono text-[10px] opacity-80">
+                      ({docTagCounts[tag]})
+                    </span>
                   </button>
                 );
               })}
@@ -1110,9 +1014,7 @@ export const ProfileTab: React.FC = () => {
                 <p className="text-sm font-bold text-slate-800 dark:text-[#F1F5F9]">
                   {selectedDocTagFilter === "ALL"
                     ? t("noDocs")
-                    : locale === "pl"
-                    ? `Brak dokumentów w kategorii „${selectedDocTagFilter}”`
-                    : `No documents tagged "${selectedDocTagFilter}"`}
+                    : `${t("profileNoDocsInCategoryPrefix")} "${selectedDocTagFilter}"`}
                 </p>
                 <p className="text-xs text-slate-500 dark:text-[#94A3B8] max-w-md mx-auto">
                   {t("noDocsSub")}
@@ -1121,9 +1023,11 @@ export const ProfileTab: React.FC = () => {
             ) : (
               filteredDocuments.map((doc) => {
                 const resolvedTag: DocumentCategoryTag =
-                  doc.categoryTag || getDefaultCategoryTagForType(doc.type, doc.mimeType);
+                  doc.categoryTag ||
+                  getDefaultCategoryTagForType(doc.type, doc.mimeType);
                 const tagStyle =
-                  DOCUMENT_TAG_STYLES[resolvedTag] || DOCUMENT_TAG_STYLES["Workplace Document"];
+                  DOCUMENT_TAG_STYLES[resolvedTag] ||
+                  DOCUMENT_TAG_STYLES["Workplace Document"];
                 const meta = doc.detectionMeta;
 
                 return (
@@ -1133,19 +1037,21 @@ export const ProfileTab: React.FC = () => {
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex items-start gap-3 min-w-0 flex-1">
-                        {/* Document Icon or Camera/Image Thumbnail */}
                         {doc.previewDataUrl ? (
                           <button
                             type="button"
                             onClick={() =>
-                              setPreviewImageDoc({ name: doc.name, url: doc.previewDataUrl! })
+                              setPreviewImageDoc({
+                                name: stripTechnicalPrefix(doc.name),
+                                url: doc.previewDataUrl!,
+                              })
                             }
                             className="relative w-12 h-12 rounded-xl overflow-hidden border border-[#38B28B]/40 shrink-0 group cursor-pointer"
-                            aria-label={`Preview ${doc.name}`}
+                            aria-label={`${t("drawerBtnPreview")} ${stripTechnicalPrefix(doc.name)}`}
                           >
                             <img
                               src={doc.previewDataUrl}
-                              alt={doc.name}
+                              alt={stripTechnicalPrefix(doc.name)}
                               className="w-full h-full object-cover"
                             />
                             <span className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
@@ -1159,7 +1065,6 @@ export const ProfileTab: React.FC = () => {
                         )}
 
                         <div className="min-w-0 flex-1">
-                          {/* Auto-Assigned Category Tag + Source + Format Badges */}
                           <div className="flex items-center gap-1.5 flex-wrap mb-1">
                             <span
                               className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border text-[11px] font-extrabold ${tagStyle.badgeClass}`}
@@ -1179,12 +1084,12 @@ export const ProfileTab: React.FC = () => {
                                 {doc.uploadSource === "camera" ? (
                                   <>
                                     <Camera className="w-3 h-3 text-[#D97724]" />
-                                    <span>{locale === "pl" ? "Kamera" : "Camera"}</span>
+                                    <span>{t("profileSourceCamera")}</span>
                                   </>
                                 ) : (
                                   <>
                                     <Upload className="w-3 h-3 text-[#38B28B]" />
-                                    <span>{locale === "pl" ? "Plik" : "System"}</span>
+                                    <span>{t("profileSourceFile")}</span>
                                   </>
                                 )}
                               </span>
@@ -1203,13 +1108,13 @@ export const ProfileTab: React.FC = () => {
                           </div>
 
                           <h4 className="font-bold text-sm text-slate-900 dark:text-[#F1F5F9] break-all">
-                            {doc.name}
+                            {stripTechnicalPrefix(doc.name)}
                           </h4>
 
                           <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-[#94A3B8] mt-0.5 tabular-nums flex-wrap">
                             <span>{doc.fileSize}</span>
                             <span>·</span>
-                            <span>{doc.uploadDate}</span>
+                            <span>{formatLocaleDate(doc.uploadDate, locale)}</span>
                             {meta?.contentSummary && (
                               <>
                                 <span>·</span>
@@ -1220,7 +1125,6 @@ export const ProfileTab: React.FC = () => {
                             )}
                           </div>
 
-                          {/* Detected Content Signals + Manual Category Override */}
                           <div className="mt-2 flex items-center justify-between gap-2 flex-wrap">
                             {meta && meta.detectedSignals.length > 0 && (
                               <div className="flex items-center gap-1 flex-wrap">
@@ -1236,7 +1140,7 @@ export const ProfileTab: React.FC = () => {
                             )}
 
                             <label className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-slate-500 dark:text-[#94A3B8]">
-                              <span>{locale === "pl" ? "Tag:" : "Category:"}</span>
+                              <span>{t("profileCategorySelectLabel")}:</span>
                               <select
                                 value={resolvedTag}
                                 onChange={(e) =>
@@ -1245,7 +1149,7 @@ export const ProfileTab: React.FC = () => {
                                     e.target.value as DocumentCategoryTag
                                   )
                                 }
-                                aria-label={`Category tag for ${doc.name}`}
+                                aria-label={`${t("profileCategorySelectLabel")} ${stripTechnicalPrefix(doc.name)}`}
                                 className="bg-slate-100 dark:bg-[#0B0F17] border border-slate-200 dark:border-white/15 rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-800 dark:text-[#F1F5F9] focus:outline-none focus:border-[#38B28B] cursor-pointer"
                               >
                                 {ALL_DOCUMENT_CATEGORY_TAGS.map((tagOption) => (
@@ -1268,14 +1172,14 @@ export const ProfileTab: React.FC = () => {
                           >
                             <Sparkles className="w-3.5 h-3.5" />
                             <span className="hidden sm:inline">{t("runAuditBtn")}</span>
-                            <span className="sm:hidden">Audit</span>
+                            <span className="sm:hidden">{t("runAuditBtn")}</span>
                           </button>
                         )}
                         <button
                           type="button"
                           onClick={() => removeDocument(doc.id)}
                           className="p-2 rounded-xl bg-slate-100 dark:bg-[#0B0F17]/60 text-slate-500 dark:text-[#94A3B8] hover:text-red-500 transition-colors cursor-pointer"
-                          aria-label="Delete document"
+                          aria-label={t("drawerBtnDelete")}
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -1291,7 +1195,7 @@ export const ProfileTab: React.FC = () => {
                             {t("auditResultTitle")}
                           </span>
                           <span className="text-xs font-semibold text-slate-600 dark:text-[#94A3B8] tabular-nums">
-                            Wyliczona stawka:{" "}
+                            {t("profileCalculatedRateLabel")}:{" "}
                             <strong className="text-slate-900 dark:text-white">
                               £{(doc.auditResult.calculatedHourly ?? user.hourlyRate).toFixed(2)}/h
                             </strong>{" "}
@@ -1371,11 +1275,21 @@ export const ProfileTab: React.FC = () => {
                 onChange={(e) => setNoteCategory(e.target.value)}
                 className="w-full bg-slate-100 dark:bg-[#1A243B] border border-slate-200 dark:border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-[#F1F5F9] focus:outline-none focus:border-[#38B28B]"
               >
-                <option value="Godziny i Grafik">Godziny i Grafik</option>
-                <option value="Wypłata i Potrącenia">Wypłata i Potrącenia</option>
-                <option value="Rozmowa z przełożonym">Rozmowa z przełożonym</option>
-                <option value="Wypadek / BHP">Wypadek / BHP</option>
-                <option value="Dyskryminacja / Mobbing">Dyskryminacja / Mobbing</option>
+                <option value={t("profileNoteCatHours")}>
+                  {t("profileNoteCatHours")}
+                </option>
+                <option value={t("profileNoteCatWages")}>
+                  {t("profileNoteCatWages")}
+                </option>
+                <option value={t("profileNoteCatManager")}>
+                  {t("profileNoteCatManager")}
+                </option>
+                <option value={t("profileNoteCatSafety")}>
+                  {t("profileNoteCatSafety")}
+                </option>
+                <option value={t("profileNoteCatBullying")}>
+                  {t("profileNoteCatBullying")}
+                </option>
               </select>
 
               <textarea
@@ -1406,25 +1320,25 @@ export const ProfileTab: React.FC = () => {
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-md bg-[#1D6852]/15 text-[#1D6852] dark:text-[#38B28B] border border-[#38B28B]/25">
-                      {note.category}
+                      {localizeNoteCategory(note.category, locale)}
                     </span>
                     <span className="text-[11px] text-slate-500 dark:text-[#94A3B8] flex items-center gap-1 tabular-nums">
                       <Calendar className="w-3 h-3" />
-                      {note.date}
+                      {formatLocaleDate(note.date, locale)}
                     </span>
                   </div>
                   <h4 className="font-bold text-sm text-slate-900 dark:text-[#F1F5F9]">
-                    {note.title}
+                    {stripTechnicalPrefix(note.title)}
                   </h4>
                   <p className="text-xs text-slate-600 dark:text-[#94A3B8] leading-relaxed">
-                    {note.description}
+                    {stripTechnicalPrefix(note.description)}
                   </p>
                 </div>
 
                 <button
                   onClick={() => removeNote(note.id)}
                   className="p-2 rounded-xl bg-slate-100 dark:bg-[#0B0F17]/60 text-slate-500 dark:text-[#94A3B8] hover:text-red-500 transition-colors shrink-0"
-                  aria-label="Delete note"
+                  aria-label={t("drawerBtnDelete")}
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>
@@ -1447,11 +1361,7 @@ export const ProfileTab: React.FC = () => {
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="text-base font-bold text-slate-900 dark:text-[#F1F5F9]">
-                      {locale === "pl"
-                        ? "Subskrypcja"
-                        : locale === "ro"
-                        ? "Abonament"
-                        : "Subscription"}
+                      {t("profileSubscriptionHeading")}
                     </h3>
                     <span
                       className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold border ${
@@ -1464,25 +1374,13 @@ export const ProfileTab: React.FC = () => {
                     >
                       {subscriptionActive
                         ? cancelAtPeriodEnd
-                          ? locale === "pl"
-                            ? "Anulowana (aktywna do końca okresu)"
-                            : locale === "ro"
-                            ? "Anulat (activ până la final)"
-                            : "Cancelling at period end"
-                          : locale === "pl"
-                          ? "Aktywna (Ask Elon PRO)"
-                          : locale === "ro"
-                          ? "Activ (Ask Elon PRO)"
-                          : "Active (Ask Elon PRO)"
+                          ? t("profileSubCancellingBadge")
+                          : t("profileSubActiveBadge")
                         : subscriptionStatus}
                     </span>
                   </div>
                   <p className="text-xs text-slate-500 dark:text-[#94A3B8]">
-                    {locale === "pl"
-                      ? `Plan: Ask Elon PRO (9,99 GBP / mies.) · Ważna do: ${formattedPaidUntil}`
-                      : locale === "ro"
-                      ? `Plan: Ask Elon PRO (9,99 GBP / lună) · Valabil până la: ${formattedPaidUntil}`
-                      : `Plan: Ask Elon PRO (9.99 GBP / month) · Valid until: ${formattedPaidUntil}`}
+                    {t("profileSubPlanSummaryPrefix")}: {formattedPaidUntil}
                   </p>
                 </div>
               </div>
@@ -1492,7 +1390,7 @@ export const ProfileTab: React.FC = () => {
                   type="button"
                   onClick={() => void refreshSubscriptionStatus({ reconcile: true })}
                   className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-[#1E2732] hover:bg-slate-200 dark:hover:bg-[#2C3847] border border-slate-200 dark:border-[#2C3847] text-slate-700 dark:text-[#E2E8F0] text-xs font-bold transition-colors cursor-pointer"
-                  aria-label="Refresh subscription status"
+                  aria-label={t("refreshLegalSummary")}
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                 </button>
@@ -1507,13 +1405,7 @@ export const ProfileTab: React.FC = () => {
                   ) : (
                     <ExternalLink className="w-4 h-4" />
                   )}
-                  <span>
-                    {locale === "pl"
-                      ? "Zarządzaj subskrypcją"
-                      : locale === "ro"
-                      ? "Gestionează abonamentul"
-                      : "Manage subscription"}
-                  </span>
+                  <span>{t("profileManageSubBtn")}</span>
                 </button>
               </div>
             </div>
@@ -1521,11 +1413,7 @@ export const ProfileTab: React.FC = () => {
             {portalFallbackUrl && (
               <div className="rounded-xl bg-[#0F766E]/15 border border-[#2DD4BF]/35 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="text-slate-700 dark:text-[#CBD5E1]">
-                  {locale === "pl"
-                    ? "Otwórz portal rozliczeniowy Stripe w nowej karcie:"
-                    : locale === "ro"
-                    ? "Deschide portalul Stripe într-o filă nouă:"
-                    : "Open Stripe Billing Portal in a new tab:"}
+                  {t("profileOpenStripeNewTab")}
                 </span>
                 <a
                   href={portalFallbackUrl}
@@ -1545,16 +1433,10 @@ export const ProfileTab: React.FC = () => {
             <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-200/80 dark:border-white/10">
               <div>
                 <h3 className="text-base font-bold text-slate-900 dark:text-[#F1F5F9]">
-                  {locale === "pl"
-                    ? "Motyw kolorystyczny i czytelność"
-                    : locale === "ro"
-                    ? "Temă de culoare și lizibilitate"
-                    : "Display Theme & Readability"}
+                  {t("profileThemeHeading")}
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-[#94A3B8] mt-0.5">
-                  {locale === "pl"
-                    ? "Przełączaj pomiędzy stonowanym trybem ciemnym (Chancery Slate) a jasnym trybem wysokiego kontrastu na dzień."
-                    : "Toggle between the toned-down Chancery Slate dark theme and high-contrast daylight mode."}
+                  {t("profileThemeSub")}
                 </p>
               </div>
             </div>
@@ -1576,18 +1458,14 @@ export const ProfileTab: React.FC = () => {
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-bold text-sm text-slate-900 dark:text-[#F1F5F9]">
-                      {locale === "pl"
-                        ? "Ciemny (Chancery Legal Slate)"
-                        : "Dark (Chancery Legal Slate)"}
+                      {t("profileThemeDarkTitle")}
                     </span>
                     {themeMode === "dark" && (
                       <CheckCircle2 className="w-4 h-4 text-[#38B28B] shrink-0" />
                     )}
                   </div>
                   <p className="text-xs text-slate-500 dark:text-[#94A3B8] mt-1 leading-relaxed">
-                    {locale === "pl"
-                      ? "Stonowany grafit (#0B0F17) z szałwiową zielenią (#38B28B) i ciepłą ochrą (#D97724). Nie męczy wzroku wieczorem."
-                      : "Subdued slate (#0B0F17) with legal sage (#38B28B) and warm ochre (#D97724). Easy on the eyes."}
+                    {t("profileThemeDarkDesc")}
                   </p>
                 </div>
               </button>
@@ -1608,18 +1486,14 @@ export const ProfileTab: React.FC = () => {
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-bold text-sm text-slate-900 dark:text-[#F1F5F9]">
-                      {locale === "pl"
-                        ? "Jasny (Wysoki Kontrast w Dzień)"
-                        : "High-Contrast Daylight Mode"}
+                      {t("profileThemeLightTitle")}
                     </span>
                     {themeMode === "light" && (
                       <CheckCircle2 className="w-4 h-4 text-[#1D6852] shrink-0" />
                     )}
                   </div>
                   <p className="text-xs text-slate-500 dark:text-[#94A3B8] mt-1 leading-relaxed">
-                    {locale === "pl"
-                      ? "Jasne tło pergaminowe (#F4F6F9) i głęboki atramentowy tekst (#0F172A) dla maksymalnej czytelności w ciągu dnia."
-                      : "Crisp daylight parchment (#F4F6F9) and deep ink typography (#0F172A) for outdoor and daytime reading."}
+                    {t("profileThemeLightDesc")}
                   </p>
                 </div>
               </button>
@@ -1634,19 +1508,14 @@ export const ProfileTab: React.FC = () => {
               </div>
               <div>
                 <h4 className="font-bold text-sm text-slate-900 dark:text-[#F1F5F9]">
-                  {locale === "pl"
-                    ? "Preferencje Głosu Elona (Synteza Mowy)"
-                    : "Elon Voice Preferences (TTS)"}
+                  {t("profileVoiceHeading")}
                 </h4>
                 <p className="text-xs text-slate-500 dark:text-[#94A3B8] mt-0.5">
                   {voiceConfig.preset === "young_professional"
-                    ? locale === "pl"
-                      ? "Aktywny profil: Młody Profesjonalista (~28 lat, naturalny męski baryton)"
-                      : "Active preset: Young Professional Male (~28 y/o, warm baritone)"
-                    : locale === "pl"
-                    ? "Aktywny profil: Standardowy Asystent AI"
-                    : "Active preset: Standard AI Assistant"}{" "}
-                  · Pitch: {voiceConfig.pitch.toFixed(2)} · Tempo: {voiceConfig.speed.toFixed(2)}x
+                    ? t("profileVoiceYoungPreset")
+                    : t("profileVoiceStandardPreset")}{" "}
+                  · Pitch: {voiceConfig.pitch.toFixed(2)} · {t("speechSpeed")}:{" "}
+                  {voiceConfig.speed.toFixed(2)}x
                 </p>
               </div>
             </div>
@@ -1656,7 +1525,7 @@ export const ProfileTab: React.FC = () => {
               onClick={() => setIsVoicePreferencesModalOpen(true)}
               className="px-4 py-2.5 rounded-xl bg-[#1D6852] hover:bg-[#258066] text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0"
             >
-              {locale === "pl" ? "Konfiguruj głos Elona" : "Configure Voice"}
+              {t("profileConfigureVoiceBtn")}
             </button>
           </div>
 
@@ -1668,18 +1537,10 @@ export const ProfileTab: React.FC = () => {
               </div>
               <div className="min-w-0">
                 <h4 className="font-bold text-sm text-slate-900 dark:text-[#F1F5F9]">
-                  {locale === "pl"
-                    ? "Konto, Regulamin i Prywatność (UK GDPR)"
-                    : locale === "ro"
-                    ? "Cont, Termeni și Confidențialitate (UK GDPR)"
-                    : "Account, Terms & Privacy (UK GDPR)"}
+                  {t("profileGdprHeading")}
                 </h4>
                 <p className="text-xs text-slate-500 dark:text-[#94A3B8] mt-0.5 leading-relaxed">
-                  {locale === "pl"
-                    ? "Przeczytaj 14 punktów Regulaminu i Polityki Prywatności, utwórz konto lub wyczyść dane z tego urządzenia przy wylogowaniu."
-                    : locale === "ro"
-                    ? "Citește cele 14 secțiuni ale Termenilor și Politicii de confidențialitate, înregistrează contul sau șterge datele la deconectare."
-                    : "Read the 14-section Terms & Privacy Notice, manage account registration, or clear personal data from this device on logout."}
+                  {t("profileGdprDesc")}
                 </p>
               </div>
             </div>
@@ -1691,13 +1552,7 @@ export const ProfileTab: React.FC = () => {
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-[#1E2732] hover:bg-slate-200/80 dark:hover:bg-[#2C3847] border border-slate-200 dark:border-[#2C3847] text-[#0F766E] dark:text-[#2DD4BF] underline text-xs font-extrabold transition-colors cursor-pointer"
               >
                 <ShieldCheck className="w-4 h-4 shrink-0" />
-                <span>
-                  {locale === "pl"
-                    ? "Regulamin i Polityka Prywatności"
-                    : locale === "ro"
-                    ? "Termeni și Confidențialitate"
-                    : "Terms & Privacy Notice"}
-                </span>
+                <span>{t("profileTermsBtn")}</span>
               </button>
 
               <button
@@ -1706,13 +1561,7 @@ export const ProfileTab: React.FC = () => {
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-[#1E2732] hover:bg-slate-200/80 dark:hover:bg-[#2C3847] border border-slate-200 dark:border-[#2C3847] text-slate-800 dark:text-[#F1F5F9] text-xs font-bold transition-colors cursor-pointer"
               >
                 <UserPlus className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF] shrink-0" />
-                <span>
-                  {locale === "pl"
-                    ? "Rejestracja konta"
-                    : locale === "ro"
-                    ? "Înregistrare cont"
-                    : "Account Registration"}
-                </span>
+                <span>{t("profileRegisterBtn")}</span>
               </button>
 
               <button
@@ -1724,13 +1573,7 @@ export const ProfileTab: React.FC = () => {
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-600 dark:text-[#F87171] text-xs font-extrabold transition-colors cursor-pointer"
               >
                 <LogOut className="w-4 h-4 shrink-0" />
-                <span>
-                  {locale === "pl"
-                    ? "Wyloguj i wyczyść dane z urządzenia"
-                    : locale === "ro"
-                    ? "Deconectare și ștergere date"
-                    : "Log out & clear device data"}
-                </span>
+                <span>{t("profileLogoutClearBtn")}</span>
               </button>
             </div>
           </div>
@@ -1759,12 +1602,14 @@ export const ProfileTab: React.FC = () => {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-4 py-3 bg-[#0B2038] border-b border-white/10 flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-white truncate">{previewImageDoc.name}</span>
+              <span className="text-xs font-bold text-white truncate">
+                {previewImageDoc.name}
+              </span>
               <button
                 type="button"
                 onClick={() => setPreviewImageDoc(null)}
                 className="p-1.5 rounded-lg bg-white/10 hover:bg-[#EF4444] text-white cursor-pointer"
-                aria-label="Close image preview"
+                aria-label={t("sentModalCloseBtn")}
               >
                 <X className="w-4 h-4" />
               </button>

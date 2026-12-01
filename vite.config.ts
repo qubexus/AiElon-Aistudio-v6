@@ -48,6 +48,7 @@ export default defineConfig(({ command }) => {
         optimize: isBuild ? { minify: true } : false,
       }),
       VitePWA({
+        selfDestroying: true,
         registerType: "autoUpdate",
         includeAssets: [
           "favicon.ico",
@@ -202,7 +203,7 @@ export default defineConfig(({ command }) => {
     },
 
     optimizeDeps: {
-      include: ["react", "react-dom", "lucide-react"],
+      include: ["react", "react-dom", "lucide-react", "jspdf", "framer-motion"],
     },
 
     server: {
