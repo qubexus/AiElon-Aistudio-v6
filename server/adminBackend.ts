@@ -1,6 +1,7 @@
 import type { Express, Request, Response, NextFunction } from 'express';
 import express from 'express';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type Stripe from 'stripe';
@@ -280,8 +281,25 @@ interface LocalServerMirror {
   activePromo: ActivePromoConfig;
 }
 
-const MIRROR_FILE_PATH = path.resolve(process.cwd(), '.aistudio-admin-store.json');
-const POPUPS_UPLOAD_DIR = path.resolve(process.cwd(), 'popups');
+const IS_CLOUD_OR_PROD_RUNTIME =
+  process.env.NODE_ENV === 'production' ||
+  process.env.npm_lifecycle_event === 'start' ||
+  Boolean(process.env.K_SERVICE);
+
+const ADMIN_RUNTIME_DIR = IS_CLOUD_OR_PROD_RUNTIME
+  ? path.join(os.tmpdir(), 'ask-elon-admin')
+  : process.cwd();
+
+try {
+  if (!fs.existsSync(ADMIN_RUNTIME_DIR)) {
+    fs.mkdirSync(ADMIN_RUNTIME_DIR, { recursive: true });
+  }
+} catch {
+  // Ignore directory creation failure; writes are guarded
+}
+
+const MIRROR_FILE_PATH = path.resolve(ADMIN_RUNTIME_DIR, '.aistudio-admin-store.json');
+const POPUPS_UPLOAD_DIR = path.resolve(ADMIN_RUNTIME_DIR, 'popups');
 
 function createDefaultMirror(): LocalServerMirror {
   const nowIso = new Date().toISOString();
@@ -3748,7 +3766,15 @@ export function registerAdminBackend(app: Express, deps: AdminBackendDeps) {
 
     const filename = `popup_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.${ext}`;
     const filePath = path.join(POPUPS_UPLOAD_DIR, filename);
-    fs.writeFileSync(filePath, buffer);
+    try {
+      if (!fs.existsSync(POPUPS_UPLOAD_DIR)) {
+        fs.mkdirSync(POPUPS_UPLOAD_DIR, { recursive: true });
+      }
+      fs.writeFileSync(filePath, buffer);
+    } catch (writeErr) {
+      console.error('[AdminBackend] Failed saving popup image:', writeErr);
+      return res.status(500).json({ error: 'Nie udało się zapisać pliku graficznego na serwerze.' });
+    }
 
     const imageUrl = `/popups/${filename}`;
     await logAdminAudit({

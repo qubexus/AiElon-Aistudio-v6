@@ -35,7 +35,11 @@ function resolveServerPort(): number {
     const cliPort = Number(process.argv[portFlagIdx + 1]);
     if (Number.isFinite(cliPort) && cliPort > 0) return cliPort;
   }
-  if (process.env.NODE_ENV === "production") {
+  const isProdRuntime =
+    process.env.NODE_ENV === "production" ||
+    process.env.npm_lifecycle_event === "start" ||
+    Boolean(process.env.K_SERVICE);
+  if (isProdRuntime) {
     const envPort = Number(process.env.PORT);
     if (Number.isFinite(envPort) && envPort > 0) return envPort;
   }
@@ -1587,8 +1591,68 @@ function runServerFallbackSentimentAnalysis(
 
 async function startServer() {
   const app = express();
+  app.set("trust proxy", true);
+
   const httpServer = http.createServer(app);
-  app.use(cors());
+  httpServer.keepAliveTimeout = 65_000;
+  httpServer.headersTimeout = 66_000;
+
+  const extraAllowedOrigins = (process.env.ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((o) => o.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+  const configuredAppOrigin = getNormalizedAppUrl();
+  const explicitAllowedSet = new Set<string>([
+    "https://askelon.ai.studio",
+    ...extraAllowedOrigins,
+    ...(configuredAppOrigin ? [configuredAppOrigin] : []),
+  ]);
+
+  const isOriginAllowed = (origin: string): boolean => {
+    const normalized = origin.trim().replace(/\/+$/, "");
+    if (explicitAllowedSet.has(normalized)) return true;
+    try {
+      const parsed = new URL(normalized);
+      const host = parsed.hostname.toLowerCase();
+      if (
+        host === "localhost" ||
+        host === "127.0.0.1" ||
+        host === "askelon.ai.studio" ||
+        host.endsWith(".run.app") ||
+        host.endsWith(".aistudio.google.com") ||
+        host.endsWith(".googleusercontent.com") ||
+        host.endsWith(".web.app") ||
+        host.endsWith(".firebaseapp.com")
+      ) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+    return extraAllowedOrigins.length === 0;
+  };
+
+  app.use(
+    cors({
+      origin(origin, callback) {
+        if (!origin || isOriginAllowed(origin)) {
+          callback(null, true);
+        } else {
+          callback(null, false);
+        }
+      },
+      methods: ["GET", "HEAD", "PUT", "PATCH", "POST", "DELETE", "OPTIONS"],
+      allowedHeaders: [
+        "Content-Type",
+        "Authorization",
+        "X-Requested-With",
+        "Stripe-Signature",
+        "Cache-Control",
+        "Accept",
+      ],
+      optionsSuccessStatus: 204,
+    })
+  );
 
   // KROK 2: Stripe Webhook MUST receive raw Buffer body BEFORE express.json() parses JSON
   app.post(
@@ -3531,12 +3595,80 @@ Instructions:
 
   const distPath = path.resolve(__dirname, "dist");
   const isProduction =
-    process.env.NODE_ENV === "production" || process.env.npm_lifecycle_event === "start";
+    process.env.NODE_ENV === "production" ||
+    process.env.npm_lifecycle_event === "start" ||
+    Boolean(process.env.K_SERVICE);
 
-  // Self-destructing Service Worker in both dev and production preview modes:
-  // immediately replaces & unregisters any previously installed dev-sw.js / sw.js
-  // so browsers never stay stuck on stale Workbox precached HTML.
-  const SW_CLEANUP_SCRIPT = `
+  const mountProductionStatic = () => {
+    // Serve sw.js, sw-cache-cleanup.js, and manifest.webmanifest with Cache-Control: no-cache (KROK 6)
+    app.get("/sw.js", (_req, res) => {
+      const swFile = path.join(distPath, "sw.js");
+      if (fs.existsSync(swFile)) {
+        res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+        res.setHeader("Cache-Control", "no-cache");
+        res.setHeader("Service-Worker-Allowed", "/");
+        res.sendFile(swFile);
+      } else {
+        res.status(404).send("// sw.js not found");
+      }
+    });
+
+    app.get("/sw-cache-cleanup.js", (_req, res) => {
+      const cleanupFile = path.join(distPath, "sw-cache-cleanup.js");
+      if (fs.existsSync(cleanupFile)) {
+        res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+        res.setHeader("Cache-Control", "no-cache");
+        res.sendFile(cleanupFile);
+      } else {
+        res.status(404).send("// sw-cache-cleanup.js not found");
+      }
+    });
+
+    app.get("/manifest.webmanifest", (_req, res) => {
+      const manifestFile = path.join(distPath, "manifest.webmanifest");
+      if (fs.existsSync(manifestFile)) {
+        res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+        res.setHeader("Cache-Control", "no-cache");
+        res.sendFile(manifestFile);
+      } else {
+        res.status(404).json({ error: "Manifest not found" });
+      }
+    });
+
+    app.use(
+      express.static(distPath, {
+        setHeaders(res, filePath) {
+          const base = path.basename(filePath);
+          if (
+            base === "sw.js" ||
+            base === "sw-cache-cleanup.js" ||
+            base === "manifest.webmanifest" ||
+            base === "index.html"
+          ) {
+            res.setHeader("Cache-Control", "no-cache");
+          }
+        },
+      })
+    );
+
+    app.get(/.*/, (req, res) => {
+      if (req.path.startsWith("/api/")) {
+        res.status(404).json({ error: "API route not found" });
+        return;
+      }
+      const indexFile = path.join(distPath, "index.html");
+      if (fs.existsSync(indexFile)) {
+        res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+        res.sendFile(indexFile);
+      } else {
+        res.status(503).send("Application build not found. Run npm run build first.");
+      }
+    });
+  };
+
+  if (!isProduction) {
+    // Dev preview mode only: self-destructing SW so AI Studio preview iframes never stay stuck on stale HTML
+    const SW_CLEANUP_SCRIPT = `
 self.addEventListener("install", () => {
   self.skipWaiting();
 });
@@ -3558,37 +3690,18 @@ self.addEventListener("activate", (event) => {
 });
 `.trim();
 
-  app.get(["/dev-sw.js", "/sw.js"], (_req, res) => {
-    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
-    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
-    res.setHeader("Service-Worker-Allowed", "/");
-    res.status(200).send(SW_CLEANUP_SCRIPT);
-  });
-
-  app.get(["/registerSW.js", "/suppress-warnings.js", /^\/workbox-[^/]+\.js$/], (_req, res) => {
-    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
-    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
-    res.status(200).send("// Service worker disabled in preview mode\n");
-  });
-
-  const mountProductionStatic = () => {
-    app.use(express.static(distPath));
-    app.get(/.*/, (req, res) => {
-      if (req.path.startsWith("/api/")) {
-        res.status(404).json({ error: "API route not found" });
-        return;
-      }
-      const indexFile = path.join(distPath, "index.html");
-      if (fs.existsSync(indexFile)) {
-        res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
-        res.sendFile(indexFile);
-      } else {
-        res.status(503).send("Application build not found. Run npm run build first.");
-      }
+    app.get(["/dev-sw.js", "/sw.js"], (_req, res) => {
+      res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+      res.setHeader("Service-Worker-Allowed", "/");
+      res.status(200).send(SW_CLEANUP_SCRIPT);
     });
-  };
 
-  if (!isProduction) {
+    app.get(["/registerSW.js", "/suppress-warnings.js", /^\/workbox-[^/]+\.js$/], (_req, res) => {
+      res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+      res.status(200).send("// Service worker disabled in preview mode\n");
+    });
 
     app.get("/manifest.webmanifest", (_req, res) => {
       res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
@@ -3656,6 +3769,35 @@ self.addEventListener("activate", (event) => {
   } else {
     mountProductionStatic();
   }
+
+  // Global Express error handler: always return JSON for /api/* errors instead of dropping connections
+  app.use(
+    (
+      err: any,
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (res.headersSent) {
+        next(err);
+        return;
+      }
+      const status =
+        typeof err?.status === "number" && err.status >= 400 && err.status < 600
+          ? err.status
+          : typeof err?.statusCode === "number" && err.statusCode >= 400 && err.statusCode < 600
+          ? err.statusCode
+          : 500;
+      console.error(`[Server Error] ${req.method} ${req.path} (${status}):`, err?.message || err);
+      if (req.path.startsWith("/api/")) {
+        res.status(status).json({
+          error: status >= 500 ? "Internal server error." : String(err?.message || "Bad request."),
+        });
+        return;
+      }
+      res.status(status).send(status >= 500 ? "Internal server error." : "Bad request.");
+    }
+  );
 
   httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`Ask Elon server running on http://0.0.0.0:${PORT}`);

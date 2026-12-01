@@ -417,8 +417,49 @@ html.light-theme .bg-\[\#1D6852\] {
 html.light-theme .border-white\/5,
 html.light-theme .border-white\/10,
 html.light-theme .border-white\/15,
-html.light-theme .border-white\/20 {
+html.light-theme .border-white\/20,
+html.light-theme .border-\[\#2C3847\] {
   border-color: var(--border-color) !important;
+}
+
+/* MenuDrawer Light Mode mappings */
+html.light-theme .menu-drawer-shell,
+html.light-theme .menu-drawer-shell .bg-\[\#141B23\] {
+  background-color: var(--bg-main) !important;
+}
+
+html.light-theme .menu-drawer-shell .bg-\[\#1E2732\] {
+  background-color: var(--bg-surface) !important;
+}
+
+html.light-theme .menu-drawer-shell .bg-\[\#232E3C\] {
+  background-color: var(--bg-input) !important;
+}
+
+html.light-theme .menu-drawer-shell .hover\:bg-\[\#1E2732\]:hover,
+html.light-theme .menu-drawer-shell .hover\:bg-\[\#232E3C\]:hover,
+html.light-theme .menu-drawer-shell .hover\:bg-\[\#2C3847\]:hover {
+  background-color: var(--bg-input) !important;
+}
+
+html.light-theme .menu-drawer-shell .text-\[\#52B798\] {
+  color: var(--accent-green) !important;
+}
+
+html.light-theme .menu-drawer-shell .text-\[\#FBB063\] {
+  color: #B45309 !important;
+}
+
+html.light-theme .menu-drawer-shell .bg-\[\#1D4F3C\],
+html.light-theme .menu-drawer-shell .bg-\[\#1D4F3C\] .text-\[\#F1F5F9\],
+html.light-theme .menu-drawer-shell .bg-\[\#1D4F3C\] span,
+html.light-theme .menu-drawer-shell .bg-\[\#1D4F3C\] svg {
+  color: #FFFFFF !important;
+}
+
+html.light-theme .menu-drawer-shell .bg-\[\#1D4F3C\]\/35,
+html.light-theme .menu-drawer-shell .bg-\[\#1D4F3C\]\/40 {
+  background-color: rgba(46, 111, 87, 0.12) !important;
 }
 
 /* Custom scrollbars */
