@@ -57,29 +57,6 @@ function swCacheCleanupPlugin(cacheVersion: string): Plugin {
   };
 }
 
-const offlineApiFallbackPlugin = {
-  handlerDidError: async () =>
-    new Response(
-      JSON.stringify({
-        offline: true,
-        error: "Brak połączenia z internetem",
-      }),
-      {
-        status: 503,
-        headers: {
-          "Content-Type": "application/json; charset=utf-8",
-        },
-      }
-    ),
-};
-
-const apiNoCacheNetworkFirstPlugins = [
-  {
-    cacheWillUpdate: async () => null,
-  },
-  offlineApiFallbackPlugin,
-];
-
 // https://vitejs.dev/config/
 export default defineConfig(({ command }) => {
   const isBuild = command === "build";
@@ -151,12 +128,9 @@ export default defineConfig(({ command }) => {
           ],
         },
         workbox: {
-          globPatterns: ["**/*.{js,css,html,ico,png,svg,webp,woff,woff2}"],
+          cacheId: "askelon-v1",
+          globPatterns: ["**/*.{js,css,html,ico,png,svg,webp,woff2}"],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-          cleanupOutdatedCaches: true,
-          clientsClaim: true,
-          skipWaiting: true,
-          importScripts: ["/sw-cache-cleanup.js"],
           navigateFallback: "/index.html",
           navigateFallbackDenylist: [
             /^\/api\//,
@@ -164,179 +138,14 @@ export default defineConfig(({ command }) => {
             /^\/__/,
             /[?&]__(?:aistudio_auth_token|storage_access_granted|session_index)=/,
           ],
+          cleanupOutdatedCaches: true,
+          clientsClaim: true,
+          skipWaiting: true,
+          importScripts: ["/sw-cache-cleanup.js"],
           runtimeCaching: [
-            // 1. Health probe: always NetworkOnly (no cache, no fallback)
             {
-              urlPattern: ({ url }) => url.pathname === "/api/health",
+              urlPattern: ({ url }) => url.pathname.startsWith("/api/"),
               handler: "NetworkOnly",
-            },
-
-            // 2. Stripe payment routes: always NetworkOnly (all methods, no fallback)
-            {
-              urlPattern: ({ url }) => url.pathname.startsWith("/api/payments/"),
-              method: "GET",
-              handler: "NetworkOnly",
-            },
-            {
-              urlPattern: ({ url }) => url.pathname.startsWith("/api/payments/"),
-              method: "POST",
-              handler: "NetworkOnly",
-            },
-            {
-              urlPattern: ({ url }) => url.pathname.startsWith("/api/payments/"),
-              method: "PUT",
-              handler: "NetworkOnly",
-            },
-            {
-              urlPattern: ({ url }) => url.pathname.startsWith("/api/payments/"),
-              method: "PATCH",
-              handler: "NetworkOnly",
-            },
-            {
-              urlPattern: ({ url }) => url.pathname.startsWith("/api/payments/"),
-              method: "DELETE",
-              handler: "NetworkOnly",
-            },
-
-            // 3. Explicit NetworkOnly for Firebase Auth, Firestore, Firebase Storage, Gemini & Stripe external APIs
-            {
-              urlPattern:
-                /^https:\/\/(?:identitytoolkit|securetoken|firestore|firebasestorage|storage|generativelanguage|aiplatform|apis)\.googleapis\.com\/.*/i,
-              handler: "NetworkOnly",
-            },
-            {
-              urlPattern:
-                /^https:\/\/(?:js|api|checkout|billing)\.stripe\.com\/.*/i,
-              handler: "NetworkOnly",
-            },
-            {
-              urlPattern: /^https:\/\/m\.stripe\.network\/.*/i,
-              handler: "NetworkOnly",
-            },
-
-            // 4. Explicit NetworkOnly for user files, documents, uploads & PDFs from Elon
-            {
-              urlPattern: ({ url }) =>
-                url.pathname.startsWith("/uploads/") ||
-                url.pathname.startsWith("/popups/") ||
-                /\.pdf$/i.test(url.pathname),
-              handler: "NetworkOnly",
-            },
-
-            // 5. All other /api/* GET requests: NetworkFirst (8s timeout), NEVER written to cache, 503 JSON offline fallback
-            {
-              urlPattern: ({ url }) =>
-                url.pathname.startsWith("/api/") &&
-                url.pathname !== "/api/health" &&
-                !url.pathname.startsWith("/api/payments/"),
-              method: "GET",
-              handler: "NetworkFirst",
-              options: {
-                cacheName: `ask-elon-api-noop-${CACHE_VERSION}`,
-                networkTimeoutSeconds: 8,
-                plugins: apiNoCacheNetworkFirstPlugins,
-              },
-            },
-
-            // 6. All other /api/* mutations (POST/PUT/PATCH/DELETE): NetworkOnly (never cached) with 503 JSON offline fallback
-            {
-              urlPattern: ({ url }) =>
-                url.pathname.startsWith("/api/") &&
-                !url.pathname.startsWith("/api/payments/"),
-              method: "POST",
-              handler: "NetworkOnly",
-              options: {
-                plugins: [offlineApiFallbackPlugin],
-              },
-            },
-            {
-              urlPattern: ({ url }) =>
-                url.pathname.startsWith("/api/") &&
-                !url.pathname.startsWith("/api/payments/"),
-              method: "PUT",
-              handler: "NetworkOnly",
-              options: {
-                plugins: [offlineApiFallbackPlugin],
-              },
-            },
-            {
-              urlPattern: ({ url }) =>
-                url.pathname.startsWith("/api/") &&
-                !url.pathname.startsWith("/api/payments/"),
-              method: "PATCH",
-              handler: "NetworkOnly",
-              options: {
-                plugins: [offlineApiFallbackPlugin],
-              },
-            },
-            {
-              urlPattern: ({ url }) =>
-                url.pathname.startsWith("/api/") &&
-                !url.pathname.startsWith("/api/payments/"),
-              method: "DELETE",
-              handler: "NetworkOnly",
-              options: {
-                plugins: [offlineApiFallbackPlugin],
-              },
-            },
-
-            // 7. Never cache non-GET requests anywhere else
-            {
-              urlPattern: /.*/,
-              method: "POST",
-              handler: "NetworkOnly",
-            },
-            {
-              urlPattern: /.*/,
-              method: "PUT",
-              handler: "NetworkOnly",
-            },
-            {
-              urlPattern: /.*/,
-              method: "PATCH",
-              handler: "NetworkOnly",
-            },
-            {
-              urlPattern: /.*/,
-              method: "DELETE",
-              handler: "NetworkOnly",
-            },
-
-            // 8. Static app images & icons: CacheFirst (30 days, max 100 entries)
-            {
-              urlPattern: ({ request, url }) =>
-                request.destination === "image" &&
-                url.origin === self.location.origin &&
-                !url.pathname.startsWith("/api/") &&
-                !url.pathname.startsWith("/uploads/") &&
-                !url.pathname.startsWith("/popups/"),
-              handler: "CacheFirst",
-              options: {
-                cacheName: `ask-elon-images-${CACHE_VERSION}`,
-                expiration: {
-                  maxEntries: 100,
-                  maxAgeSeconds: 60 * 60 * 24 * 30, // 30 days
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-
-            // 9. Google Fonts stylesheets & webfonts: CacheFirst (365 days)
-            {
-              urlPattern: /^https:\/\/fonts\.(?:googleapis|gstatic)\.com\/.*/i,
-              handler: "CacheFirst",
-              options: {
-                cacheName: `ask-elon-fonts-${CACHE_VERSION}`,
-                expiration: {
-                  maxEntries: 30,
-                  maxAgeSeconds: 60 * 60 * 24 * 365, // 365 days
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
             },
           ],
         },

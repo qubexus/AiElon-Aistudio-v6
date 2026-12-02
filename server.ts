@@ -29,17 +29,30 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+function isProductionRuntime(): boolean {
+  const kService = (process.env.K_SERVICE || "").trim();
+  const isAiStudioDevService = kService.startsWith("ais-dev-");
+  if (
+    process.env.NODE_ENV === "development" ||
+    process.env.npm_lifecycle_event === "dev" ||
+    isAiStudioDevService
+  ) {
+    return false;
+  }
+  return (
+    process.env.NODE_ENV === "production" ||
+    process.env.npm_lifecycle_event === "start" ||
+    Boolean(kService)
+  );
+}
+
 function resolveServerPort(): number {
   const portFlagIdx = process.argv.indexOf("--port");
   if (portFlagIdx !== -1 && process.argv[portFlagIdx + 1]) {
     const cliPort = Number(process.argv[portFlagIdx + 1]);
     if (Number.isFinite(cliPort) && cliPort > 0) return cliPort;
   }
-  const isProdRuntime =
-    process.env.NODE_ENV === "production" ||
-    process.env.npm_lifecycle_event === "start" ||
-    Boolean(process.env.K_SERVICE);
-  if (isProdRuntime) {
+  if (isProductionRuntime()) {
     const envPort = Number(process.env.PORT);
     if (Number.isFinite(envPort) && envPort > 0) return envPort;
   }
@@ -3594,10 +3607,7 @@ Instructions:
   });
 
   const distPath = path.resolve(__dirname, "dist");
-  const isProduction =
-    process.env.NODE_ENV === "production" ||
-    process.env.npm_lifecycle_event === "start" ||
-    Boolean(process.env.K_SERVICE);
+  const isProduction = isProductionRuntime();
 
   const mountProductionStatic = () => {
     // Serve sw.js, sw-cache-cleanup.js, and manifest.webmanifest with Cache-Control: no-cache (KROK 6)
