@@ -2328,43 +2328,63 @@ async function startServer() {
   // 0b. Server-side Profile Synchronization Store (persists profile changes beyond browser localStorage)
   const serverProfileStore = new Map<string, Record<string, unknown>>();
 
-  app.get("/api/profile/:accountId", (req, res) => {
+  app.get("/api/profile/:accountId", requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const authUser = req.authUser!;
     const accountId = String(req.params.accountId || "").trim();
     if (!accountId) {
-      res.status(400).json({ error: "Missing accountId" });
+      res.status(400).json({ error: "Missing accountId", code: "MISSING_ACCOUNT_ID" });
       return;
     }
-    const stored = serverProfileStore.get(accountId);
+    if (accountId !== authUser.uid) {
+      res.status(403).json({ error: "Forbidden: You can only read your own profile.", code: "FORBIDDEN" });
+      return;
+    }
+    const stored = serverProfileStore.get(authUser.uid);
     if (!stored) {
-      res.status(404).json({ error: "Profile not found on server" });
+      res.status(404).json({ error: "Profile not found on server", code: "PROFILE_NOT_FOUND" });
       return;
     }
     res.json({ ok: true, profile: stored });
   });
 
-  const handleSaveProfile = (req: express.Request, res: express.Response) => {
+  const handleSaveProfile = async (req: AuthenticatedRequest, res: Response) => {
+    const authUser = req.authUser!;
     const payload = req.body;
-    if (!payload || typeof payload !== "object") {
-      res.status(400).json({ error: "Invalid profile payload" });
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      res.status(400).json({ error: "Invalid profile payload", code: "INVALID_PAYLOAD" });
       return;
     }
-    const accountId = String(payload.accountId || payload.id || "").trim();
-    if (!accountId) {
-      res.status(400).json({ error: "Missing accountId or id" });
+    const rawKeys = Object.keys(payload);
+    if (rawKeys.length > 50) {
+      res.status(400).json({ error: "Profile payload exceeds 50 keys limit.", code: "TOO_MANY_KEYS" });
       return;
     }
-    const existing = serverProfileStore.get(accountId) || {};
+    const serialized = JSON.stringify(payload);
+    if (serialized.length > 20_000) {
+      res.status(400).json({ error: "Profile payload exceeds 20 KB limit.", code: "PAYLOAD_TOO_LARGE" });
+      return;
+    }
+
+    const requestedId = String(payload.accountId || payload.id || "").trim();
+    if (requestedId && requestedId !== authUser.uid) {
+      res.status(403).json({ error: "Forbidden: Cannot modify another account's profile.", code: "FORBIDDEN" });
+      return;
+    }
+
+    const existing = serverProfileStore.get(authUser.uid) || {};
     const saved = {
       ...existing,
       ...payload,
+      id: authUser.uid,
+      accountId: authUser.uid,
       updatedAt: new Date().toISOString(),
     };
-    serverProfileStore.set(accountId, saved);
+    serverProfileStore.set(authUser.uid, saved);
     res.json({ ok: true, profile: saved });
   };
 
-  app.put("/api/profile", handleSaveProfile);
-  app.post("/api/profile", handleSaveProfile);
+  app.put("/api/profile", requireFirebaseAuth, handleSaveProfile);
+  app.post("/api/profile", requireFirebaseAuth, handleSaveProfile);
 
   // 1. Server-side Gemini Chat Endpoint (Protected by Firebase Auth + Active Subscription 402 Gate)
   app.post("/api/gemini/chat", requireFirebaseAuth, requireActiveSubscription, async (req: AuthenticatedRequest, res) => {
@@ -3214,28 +3234,87 @@ Instructions:
     }
   });
 
-  // Send exported Markdown chat transcript to the user's registered email via Resend API
-  app.post("/api/email/transcript", async (req, res) => {
+  // Secure Send exported Markdown chat transcript to the verified user's email via Resend API
+  const transcriptEmailRateBuckets = new Map<string, number[]>();
+  app.post("/api/email/transcript", requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const {
-        toEmail,
-        recipientName = "Employee",
-        subject = "Ask Elon — UK Employment Law Consultation Transcript",
-        markdownContent = "",
-        filename = "ask-elon-consultation.md",
-      } = req.body || {};
-
-      const cleanEmail = String(toEmail || "").trim();
-      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-      if (!cleanEmail || !emailRegex.test(cleanEmail)) {
-        res.status(400).json({ error: "Invalid recipient email address." });
+      const authUser = req.authUser!;
+      const tokenEmail = (authUser.email || "").trim().toLowerCase();
+      if (!tokenEmail) {
+        res.status(400).json({ error: "No email address associated with this account.", code: "NO_EMAIL_ON_ACCOUNT" });
+        return;
+      }
+      if (authUser.emailVerified !== true) {
+        res.status(403).json({ error: "Please verify your email address before sending transcripts.", code: "EMAIL_NOT_VERIFIED" });
         return;
       }
 
-      if (!markdownContent || typeof markdownContent !== "string" || !markdownContent.trim()) {
-        res.status(400).json({ error: "Markdown transcript content is empty." });
+      const clientIp = ((): string => {
+        const xff = req.headers["x-forwarded-for"];
+        if (typeof xff === "string" && xff.trim()) {
+          const parts = xff.split(",").map((p) => p.trim()).filter(Boolean);
+          if (parts.length > 0) return parts[parts.length - 1].replace(/^::ffff:/, "");
+        }
+        const socketIp = req.socket?.remoteAddress || "";
+        return socketIp.replace(/^::ffff:/, "") || "127.0.0.1";
+      })();
+
+      const now = Date.now();
+      const oneHourMs = 60 * 60 * 1000;
+      if (transcriptEmailRateBuckets.size > 1500) {
+        for (const [k, tsList] of transcriptEmailRateBuckets.entries()) {
+          const fresh = tsList.filter((ts) => now - ts < oneHourMs);
+          if (fresh.length === 0) transcriptEmailRateBuckets.delete(k);
+          else transcriptEmailRateBuckets.set(k, fresh);
+        }
+      }
+
+      const uidKey = `uid_${authUser.uid}`;
+      const ipKey = `ip_${clientIp}`;
+      const checkLimit = (key: string, maxPerHour: number): { allowed: boolean; retryAfter: number } => {
+        const existing = transcriptEmailRateBuckets.get(key) || [];
+        const recent = existing.filter((ts) => now - ts < oneHourMs);
+        if (recent.length >= maxPerHour) {
+          const oldest = recent[0] || now;
+          const retrySec = Math.max(5, Math.ceil((oneHourMs - (now - oldest)) / 1000));
+          return { allowed: false, retryAfter: retrySec };
+        }
+        recent.push(now);
+        transcriptEmailRateBuckets.set(key, recent);
+        return { allowed: true, retryAfter: 0 };
+      };
+
+      const uidLimit = checkLimit(uidKey, 5);
+      if (!uidLimit.allowed) {
+        sendRateLimitResponse(res, uidLimit.retryAfter, "Too many transcript emails sent. Please try again later.");
         return;
       }
+      const ipLimit = checkLimit(ipKey, 10);
+      if (!ipLimit.allowed) {
+        sendRateLimitResponse(res, ipLimit.retryAfter, "Too many transcript requests from this IP address.");
+        return;
+      }
+
+      const body = req.body || {};
+      const rawMarkdown = typeof body.markdownContent === "string" ? body.markdownContent : "";
+      if (!rawMarkdown.trim()) {
+        res.status(400).json({ error: "Markdown transcript content cannot be empty.", code: "EMPTY_CONTENT" });
+        return;
+      }
+      if (rawMarkdown.length > 200_000) {
+        res.status(400).json({ error: "Markdown transcript content exceeds 200,000 characters limit.", code: "CONTENT_TOO_LARGE" });
+        return;
+      }
+
+      const rawSubject = typeof body.subject === "string" ? body.subject : "";
+      const subject = rawSubject.replace(/[\r\n\x00-\x1f\x7f-\x9f]/g, "").trim().slice(0, 150) || "Ask Elon - UK Employment Law Consultation Transcript";
+
+      const rawName = typeof body.recipientName === "string" ? body.recipientName : "";
+      const recipientName = rawName.replace(/[\r\n\x00-\x1f\x7f-\x9f]/g, "").trim().slice(0, 80) || "Employee";
+
+      const rawFilename = typeof body.filename === "string" ? body.filename : "";
+      const cleanFilename = rawFilename.replace(/[^A-Za-z0-9._-]/g, "").slice(0, 80);
+      const filename = cleanFilename.toLowerCase().endsWith(".md") ? cleanFilename : "ask-elon-consultation.md";
 
       const escapeHtml = (str: string) =>
         str
@@ -3248,13 +3327,13 @@ Instructions:
         <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 680px; margin: 0 auto; background-color: #0B0F17; color: #F1F5F9; border-radius: 16px; overflow: hidden; border: 1px solid #1E293B;">
           <div style="background: linear-gradient(135deg, #131B2E 0%, #1D6852 100%); padding: 24px 28px; border-bottom: 2px solid #D97724;">
             <div style="font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: #38B28B; margin-bottom: 6px;">
-              ASK ELON · UK EMPLOYMENT LAW COMPANION
+              ASK ELON &middot; UK EMPLOYMENT LAW COMPANION
             </div>
             <h1 style="margin: 0; font-size: 20px; color: #FFFFFF;">
               ${escapeHtml(subject)}
             </h1>
             <p style="margin: 6px 0 0 0; font-size: 13px; color: #CBD5E1;">
-              Prepared for <strong>${escapeHtml(recipientName)}</strong> (${escapeHtml(cleanEmail)})
+              Prepared for <strong>${escapeHtml(recipientName)}</strong> (${escapeHtml(tokenEmail)})
             </p>
           </div>
           <div style="padding: 24px 28px; background-color: #131B2E;">
@@ -3262,11 +3341,11 @@ Instructions:
               Attached is your exported Markdown (<code>${escapeHtml(filename)}</code>) consultation transcript and statutory analysis. Below is the complete Markdown source for direct use in your documentation tools:
             </p>
             <pre style="background-color: #0B0F17; color: #F1F5F9; padding: 18px; border-radius: 12px; border: 1px solid rgba(56, 178, 139, 0.3); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-wrap: break-word; overflow-x: auto;">${escapeHtml(
-              markdownContent
+              rawMarkdown
             )}</pre>
           </div>
           <div style="padding: 16px 28px; background-color: #0B0F17; border-top: 1px solid rgba(255,255,255,0.08); font-size: 11px; color: #64748B; text-align: center;">
-            Ask Elon · Grounded in UK Employment Rights Act 1996 &amp; ACAS Code of Practice
+            Ask Elon &middot; Grounded in UK Employment Rights Act 1996 &amp; ACAS Code of Practice
           </div>
         </div>
       `;
@@ -3275,6 +3354,8 @@ Instructions:
       const fromAddress =
         (process.env.RESEND_FROM_EMAIL || process.env.MAIL_FROM || "").trim() ||
         "Ask Elon Legal <onboarding@resend.dev>";
+
+      const maskedEmail = tokenEmail.replace(/^(.{1})(.*)(@.*)$/, (_, a, b, c) => `${a}***${c}`);
 
       if (resendApiKey) {
         const resendResp = await fetch("https://api.resend.com/emails", {
@@ -3285,14 +3366,14 @@ Instructions:
           },
           body: JSON.stringify({
             from: fromAddress,
-            to: [cleanEmail],
+            to: [tokenEmail],
             subject,
-            text: markdownContent,
+            text: rawMarkdown,
             html: htmlBody,
             attachments: [
               {
                 filename,
-                content: Buffer.from(markdownContent, "utf-8").toString("base64"),
+                content: Buffer.from(rawMarkdown, "utf-8").toString("base64"),
               },
             ],
           }),
@@ -3304,38 +3385,33 @@ Instructions:
             ok: true,
             provider: "resend",
             deliveryId: resendData.id,
-            toEmail: cleanEmail,
+            toEmail: maskedEmail,
+            recipientOverridden: Boolean(body.toEmail && String(body.toEmail).trim().toLowerCase() !== tokenEmail),
             sentAt: new Date().toISOString(),
           });
           return;
         }
 
-        // If Resend returned a sandbox/domain restriction or invalid key error, log and return structured status
-        console.warn("Resend API response warning:", resendResp.status, resendData);
-        res.status(resendResp.status || 502).json({
-          error:
-            resendData?.message ||
-            resendData?.error ||
-            "Resend API rejected the request. Check RESEND_API_KEY and verified sender domain.",
-          details: resendData,
+        console.warn("[Resend API] Response error status:", resendResp.status);
+        res.status(502).json({
+          error: "Resend API rejected the email delivery request.",
+          code: "RESEND_API_ERROR",
         });
         return;
       }
 
-      // Graceful preview fallback when RESEND_API_KEY is not configured in environment
       res.json({
         ok: true,
         provider: "resend_preview_sandbox",
         deliveryId: `re_sim_${Date.now().toString(36)}`,
-        toEmail: cleanEmail,
+        toEmail: maskedEmail,
+        recipientOverridden: Boolean(body.toEmail && String(body.toEmail).trim().toLowerCase() !== tokenEmail),
         sentAt: new Date().toISOString(),
-        note: "RESEND_API_KEY not set in environment; simulated Resend dispatch in preview mode.",
+        note: "RESEND_API_KEY not configured; simulated dispatch.",
       });
     } catch (err: any) {
-      console.error("Error in /api/email/transcript:", err);
-      res.status(500).json({
-        error: err?.message || "Failed to send transcript email via Resend API.",
-      });
+      console.error("Error in /api/email/transcript:", err?.message || err);
+      res.status(500).json({ error: "Failed to send transcript email.", code: "SERVER_ERROR" });
     }
   });
 
@@ -3413,18 +3489,19 @@ Instructions:
     return Array.from(matched).slice(0, 3);
   }
 
-  app.post("/api/help/chat", async (req, res) => {
+  app.post("/api/help/chat", requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
     try {
+      const authUser = req.authUser!;
       const body = req.body;
       if (!body || typeof body !== "object" || Array.isArray(body)) {
-        res.status(400).json({ error: "Invalid request payload." });
+        res.status(400).json({ error: "Invalid request payload.", code: "INVALID_PAYLOAD" });
         return;
       }
 
       const allowedKeys = new Set(["message", "locale", "history"]);
       for (const k of Object.keys(body)) {
         if (!allowedKeys.has(k)) {
-          res.status(400).json({ error: `Unexpected field: ${k}` });
+          res.status(400).json({ error: `Unexpected field: ${k}`, code: "INVALID_FIELD" });
           return;
         }
       }
@@ -3433,6 +3510,7 @@ Instructions:
       if (!rawMessage || rawMessage.length < 1 || rawMessage.length > 500) {
         res.status(400).json({
           error: "Message must be a non-empty string between 1 and 500 characters.",
+          code: "INVALID_MESSAGE",
         });
         return;
       }
@@ -3441,6 +3519,7 @@ Instructions:
       if (rawLocale !== "en" && rawLocale !== "pl" && rawLocale !== "ro") {
         res.status(400).json({
           error: "Invalid locale. Must be 'en', 'pl', or 'ro'.",
+          code: "INVALID_LOCALE",
         });
         return;
       }
@@ -3451,12 +3530,13 @@ Instructions:
         if (!Array.isArray(body.history) || body.history.length > 6) {
           res.status(400).json({
             error: "History must be an array with at most 6 turns.",
+            code: "INVALID_HISTORY",
           });
           return;
         }
         for (const item of body.history) {
           if (!item || typeof item !== "object" || Array.isArray(item)) {
-            res.status(400).json({ error: "Invalid history entry." });
+            res.status(400).json({ error: "Invalid history entry.", code: "INVALID_HISTORY" });
             return;
           }
           const role = item.role;
@@ -3464,6 +3544,7 @@ Instructions:
           if ((role !== "user" && role !== "model") || text.length < 1 || text.length > 500) {
             res.status(400).json({
               error: "Each history turn must have role 'user' or 'model' and text 1–500 chars.",
+              code: "INVALID_HISTORY",
             });
             return;
           }
@@ -3471,34 +3552,18 @@ Instructions:
         }
       }
 
-      // Extract client IP from X-Forwarded-For first value or socket remoteAddress
-      const forwardedHeader = String(req.headers["x-forwarded-for"] || "");
-      const firstForwardedIp = forwardedHeader.split(",")[0]?.trim();
-      const clientIp = firstForwardedIp || req.socket?.remoteAddress || "unknown_ip";
-
-      // Optionally verify Firebase Bearer token if provided (never required)
-      let optionalUid: string | null = null;
-      const authHeader = String(req.headers.authorization || "").trim();
-      if (authHeader.startsWith("Bearer ")) {
-        const idToken = authHeader.slice(7).trim();
-        const adminAuth = getFirebaseAdminAuth();
-        if (idToken && idToken.length <= 8192 && adminAuth) {
-          try {
-            const decoded = await adminAuth.verifyIdToken(idToken);
-            if (isValidFirebaseUid(decoded.uid)) {
-              optionalUid = decoded.uid;
-            }
-          } catch {
-            // Optional auth token invalid/expired — treat as guest without failing Help chat
-          }
+      // Extract client IP using right-most X-Forwarded-For entry (added by trusted proxy in front of Cloud Run)
+      const clientIp = ((): string => {
+        const xff = req.headers["x-forwarded-for"];
+        if (typeof xff === "string" && xff.trim()) {
+          const parts = xff.split(",").map((p) => p.trim()).filter(Boolean);
+          if (parts.length > 0) return parts[parts.length - 1].replace(/^::ffff:/, "");
         }
-      }
+        const socketIp = req.socket?.remoteAddress || "";
+        return socketIp.replace(/^::ffff:/, "") || "127.0.0.1";
+      })();
 
-      const rateKeys = [`ip:${clientIp}`];
-      if (optionalUid) {
-        rateKeys.push(`uid:${optionalUid}`);
-      }
-
+      const rateKeys = [`ip:${clientIp}`, `uid:${authUser.uid}`];
       const rateCheck = checkAndRecordHelpRateLimit(rateKeys);
       if (!rateCheck.allowed) {
         sendRateLimitResponse(res, rateCheck.retryAfterSeconds);

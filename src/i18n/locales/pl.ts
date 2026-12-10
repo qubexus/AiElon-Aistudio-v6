@@ -772,6 +772,8 @@ export const pl: Record<string, string> = {
     "Zbyt wiele pytań w krótkim czasie. Odczekaj chwilę i spróbuj ponownie.",
   helpChatGeneralError:
     "Nie udało się pobrać odpowiedzi. Spróbuj ponownie lub napisz na contact@askelon.uk.",
+  helpChatSignInRequired:
+    "Zaloguj się, aby skorzystać z asystenta pomocy.",
   helpChatContactAdminToggleBtn: "Napisz do administratora",
   helpChatContactAdminTitle: "Wiadomość do administratora",
   helpChatContactAdminGuestNotice:
@@ -816,6 +818,22 @@ export const pl: Record<string, string> = {
   termsTestVersionPrefix: "Ważne:",
   termsTestVersionBody:
     "Ask Elon jest obecnie w wersji testowej. Korzystasz z aplikacji na własną odpowiedzialność. Odpowiedzi i dokumenty mają charakter informacyjny i nie zastępują porady prawnej.",
+  proRecommendedBadge: "Polecany",
+  proSecurePayment: "Bezpieczna płatność przez Stripe",
+  proCancelAnytime: "Anuluj w dowolnym momencie",
+  proFaqTitle: "Często zadawane pytania",
+  proFaq1Q: "Jak działa rozliczenie?",
+  proFaq1A:
+    "Odnawia się automatycznie co miesiąc do momentu anulowania. Możesz zarządzać subskrypcją lub ją anulować w Ustawieniach lub portalu Stripe.",
+  proFaq2Q: "Co zawiera Ask Elon PRO?",
+  proFaq2A:
+    "Nielimitowany czat AI prawa pracy UK, oficjalne pisma HR, audyty payslipów i priorytetowe wsparcie.",
+  proFaq3Q: "Czy płatności są bezpieczne?",
+  proFaq3A:
+    "Tak, płatności są przetwarzane bezpiecznie przez Stripe Payment Element. Dane karty nigdy nie trafiają do Ask Elon.",
+  proFaqSearchPlaceholder: "Szukaj w FAQ…",
+  proFaqNoResults: "Brak pasujących pytań.",
+  proFaqClearSearchAria: "Wyczyść filtr FAQ",
 };
 
 

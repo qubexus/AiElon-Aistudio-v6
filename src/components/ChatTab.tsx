@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion, type Variants } from "framer-motion";
 import { useApp } from "../context/AppContext";
+import { auth } from "../firebase";
 import { buildEmptyChatGreeting } from "../utils/chatGreeting";
 import {
   Locale,
@@ -4355,24 +4356,35 @@ export const ChatTab: React.FC = () => {
     setIsEmailTranscriptModalOpen(true);
   };
 
-  // Dispatch the exported Markdown transcript to the user's registered email via the Resend API backend route
+  // Dispatch the exported Markdown transcript to the verified user's email via the Resend API backend route
   const handleSendTranscriptEmail = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    const cleanTargetEmail = emailRecipient.trim();
-    if (!cleanTargetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanTargetEmail)) {
+    const tokenEmail = (auth.currentUser?.email || emailRecipient || "").trim();
+    if (!tokenEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(tokenEmail)) {
       setEmailDeliveryStatus({
         type: "error",
         message:
           locale === "pl"
-            ? "Podaj poprawny adres e-mail odbiorcy."
-            : "Please enter a valid recipient email address.",
+            ? "Musisz być zalogowany, aby wysłać zapis czatu e-mailem."
+            : locale === "ro"
+            ? "Trebuie să fii autentificat pentru a trimite transcrierea."
+            : "Please sign in to send the transcript by email.",
       });
       return;
     }
 
-    // If user updated their email address in the dialog, sync it to their registered profile
-    if (cleanTargetEmail !== user.email) {
-      updateUser({ email: cleanTargetEmail });
+    const authHeaders = await getAuthBearerHeaders();
+    if (!authHeaders.Authorization) {
+      setEmailDeliveryStatus({
+        type: "error",
+        message:
+          locale === "pl"
+            ? "Zaloguj się ponownie, aby wysłać zapis czatu e-mailem."
+            : locale === "ro"
+            ? "Autentifică-te din nou pentru a trimite transcrierea prin email."
+            : "Please sign in again to send the transcript by email.",
+      });
+      return;
     }
 
     setIsSendingTranscriptEmail(true);
@@ -4381,10 +4393,13 @@ export const ChatTab: React.FC = () => {
     try {
       const response = await fetch("/api/email/transcript", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders,
+        },
         body: JSON.stringify({
-          toEmail: cleanTargetEmail,
-          recipientName: user.fullName || "Employee",
+          toEmail: tokenEmail,
+          recipientName: user.fullName || auth.currentUser?.displayName || "Employee",
           subject:
             emailSubject.trim() || "Ask Elon — UK Employment Law Consultation Transcript",
           markdownContent: emailMarkdownPreview,
@@ -4394,6 +4409,43 @@ export const ChatTab: React.FC = () => {
       });
 
       const data = await response.json().catch(() => ({}));
+      if (response.status === 401) {
+        setEmailDeliveryStatus({
+          type: "error",
+          message:
+            locale === "pl"
+              ? "Zaloguj się ponownie, aby wysłać zapis czatu e-mailem."
+              : locale === "ro"
+              ? "Autentifică-te din nou pentru a trimite transcrierea prin email."
+              : "Please sign in again to send the transcript by email.",
+        });
+        return;
+      }
+      if (response.status === 403) {
+        setEmailDeliveryStatus({
+          type: "error",
+          message:
+            locale === "pl"
+              ? "Potwierdź swój adres e-mail, aby wysłać zapis czatu."
+              : locale === "ro"
+              ? "Confirmă-ți adresa de email înainte de a trimite transcrierea."
+              : "Please verify your email address before sending the transcript.",
+        });
+        return;
+      }
+      if (response.status === 429) {
+        setEmailDeliveryStatus({
+          type: "error",
+          message:
+            locale === "pl"
+              ? "Wysłano już kilka zapisów czatu. Spróbuj ponownie później."
+              : locale === "ro"
+              ? "Ai trimis mai multe transcrieri recent. Încearcă din nou mai târziu."
+              : "You have sent several transcripts recently. Please try again later.",
+        });
+        return;
+      }
+
       if (!response.ok || data?.error) {
         setEmailDeliveryStatus({
           type: "error",
@@ -4412,15 +4464,15 @@ export const ChatTab: React.FC = () => {
         deliveryId: data?.deliveryId,
         message:
           locale === "pl"
-            ? `Wysłano transkrypcję Markdown (.md) na adres ${cleanTargetEmail} przez Resend API!`
+            ? `Wysłano transkrypcję Markdown (.md) na adres ${tokenEmail} przez Resend API!`
             : locale === "ro"
-            ? `Transcrierea Markdown (.md) a fost trimisă la ${cleanTargetEmail} prin Resend API!`
-            : `Markdown transcript (.md) sent to ${cleanTargetEmail} via Resend API!`,
+            ? `Transcrierea Markdown (.md) a fost trimisă la ${tokenEmail} prin Resend API!`
+            : `Markdown transcript (.md) sent to ${tokenEmail} via Resend API!`,
       });
       showToast(
         locale === "pl"
-          ? `Wysłano zapis czatu na ${cleanTargetEmail}!`
-          : `Sent chat transcript to ${cleanTargetEmail}!`
+          ? `Wysłano zapis czatu na ${tokenEmail}!`
+          : `Sent chat transcript to ${tokenEmail}!`
       );
     } catch (err: any) {
       setEmailDeliveryStatus({

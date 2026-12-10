@@ -775,6 +775,8 @@ export const ro: Record<string, string> = {
     "Prea multe întrebări într-un timp scurt. Așteaptă puțin și încearcă din nou.",
   helpChatGeneralError:
     "Nu s-a putut încărca răspunsul acum. Încearcă din nou sau scrie la contact@askelon.uk.",
+  helpChatSignInRequired:
+    "Te rugăm să te autentifici pentru a folosi asistentul de ajutor.",
   helpChatContactAdminToggleBtn: "Mesaj către administrator",
   helpChatContactAdminTitle: "Mesaj către administrator",
   helpChatContactAdminGuestNotice:
@@ -819,6 +821,22 @@ export const ro: Record<string, string> = {
   termsTestVersionPrefix: "Important:",
   termsTestVersionBody:
     "Ask Elon este în prezent în versiune de test. Folosești aplicația pe propria răspundere. Răspunsurile și documentele au caracter informativ și nu înlocuiesc consultanța juridică.",
+  proRecommendedBadge: "Recomandat",
+  proSecurePayment: "Plăți securizate prin Stripe",
+  proCancelAnytime: "Anulează oricând",
+  proFaqTitle: "Întrebări frecvente",
+  proFaq1Q: "Cum funcționează facturarea?",
+  proFaq1A:
+    "Se reînnoiește automat lunar până la anulare. Poți gestiona sau anula abonamentul oricând din Setări sau portalul Stripe.",
+  proFaq2Q: "Ce include Ask Elon PRO?",
+  proFaq2A:
+    "Chat AI nelimitat pentru legislația muncii UK, scrisori oficiale HR, audit payslip și asistență prioritară.",
+  proFaq3Q: "Sunt plățile sigure?",
+  proFaq3A:
+    "Da, plățile sunt procesate în siguranță prin Stripe Payment Element. Datele cardului nu ajung niciodată la Ask Elon.",
+  proFaqSearchPlaceholder: "Caută în întrebări…",
+  proFaqNoResults: "Nu au fost găsite întrebări potrivite.",
+  proFaqClearSearchAria: "Șterge filtrul FAQ",
 };
 
 

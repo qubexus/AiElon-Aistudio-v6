@@ -275,7 +275,7 @@ export const Header: React.FC = () => {
     <header className="sticky top-0 z-30 bg-[var(--bg-surface)]/95 backdrop-blur-md border-b border-[var(--border-color)] transition-colors duration-200">
       <div className="max-w-7xl mx-auto px-3 sm:px-5 h-16 flex items-center justify-between gap-2 relative">
         {/* Left: Protruding Robot Mascot with Flags + Brand Title */}
-        <div className="flex items-center min-w-0 relative pl-[clamp(78px,28vw,128px)]">
+        <div className="flex items-center min-w-0 relative pl-[clamp(104px,36vw,176px)]">
           <Tooltip side="bottom" content="ask Elon" hint={robotStatusLabel}>
             <button
               type="button"
@@ -284,14 +284,14 @@ export const Header: React.FC = () => {
                 triggerRobotReaction(robotState === "happy" ? "concerned" : "happy", 3200);
               }}
               aria-label="ask Elon"
-              className="absolute left-0 bottom-[-6px] z-20 w-[clamp(72px,26vw,124px)] h-[clamp(72px,26vw,124px)] flex items-end justify-center cursor-pointer transition-transform hover:scale-105 active:scale-95 focus:outline-none"
+              className="absolute left-0 bottom-[-14px] z-20 w-[clamp(96px,32vw,160px)] h-[clamp(96px,32vw,160px)] flex items-end justify-center cursor-pointer transition-transform hover:scale-105 active:scale-95 focus:outline-none"
             >
               <img
                 src="/brand/logo-mark.png?v=2"
                 alt="ask Elon"
                 draggable={false}
                 referrerPolicy="no-referrer"
-                className="w-full h-full object-contain drop-shadow-md select-none"
+                className="w-full h-full object-contain drop-shadow-xl shadow-black/30 dark:shadow-black/70 select-none"
               />
             </button>
           </Tooltip>

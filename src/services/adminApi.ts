@@ -68,28 +68,52 @@ export interface AdminMeResponse {
   role: "admin" | "user" | "guest";
 }
 
+export interface AdminDashboardTileStatus<T> {
+  value: T | null;
+  source: string;
+  ok: boolean;
+  error: string | null;
+}
+
 export interface AdminDashboardResponse {
-  totalUsers: number;
-  newToday: number;
-  newThisWeek: number;
-  activeToday: number;
-  proTotalCount: number;
-  proStripeCount: number;
-  proAdminGrantCount: number;
-  mrrGbp: number;
-  openSupportThreads: number;
-  unreadSupportThreads: number;
-  totalBytesUsed: number;
+  stripeMode: "live" | "test" | "unavailable";
+  tiles: {
+    users: AdminDashboardTileStatus<{ totalUsers: number; newToday: number; newThisWeek: number }>;
+    activity: AdminDashboardTileStatus<{ activeToday: number; totalActionsToday: number }>;
+    pro: AdminDashboardTileStatus<{ total: number; stripe: number; adminGrant: number; trialing: number; cancelAtPeriodEnd: number; matchedCount: number; unmatchedCount: number }>;
+    mrr: AdminDashboardTileStatus<{ mrrGbp: number; currency: 'GBP'; activePaidCount: number; trialingExcludedCount: number; cancelAtPeriodEndCount: number }>;
+    activePromo: AdminDashboardTileStatus<{
+      code: string;
+      active: boolean;
+      discountLabelPl?: string;
+      discountLabelEn?: string;
+      discountLabelRo?: string;
+    } | null>;
+    pulls: AdminDashboardTileStatus<{ totalPullsToday: number }>;
+    support: AdminDashboardTileStatus<{ openSupportThreads: number; unreadSupportThreads: number }>;
+    storage: AdminDashboardTileStatus<{ totalBytesUsed: number; limitBytesPerUser: number }>;
+  };
+  totalUsers: number | null;
+  newToday: number | null;
+  newThisWeek: number | null;
+  activeToday: number | null;
+  totalActionsToday: number | null;
+  proTotalCount: number | null;
+  proStripeCount: number | null;
+  proAdminGrantCount: number | null;
+  mrrGbp: number | null;
+  openSupportThreads: number | null;
+  unreadSupportThreads: number | null;
+  totalBytesUsed: number | null;
   totalLimitBytesPerUser: number;
-  totalPullsToday: number;
-  totalActionsToday: number;
+  totalPullsToday: number | null;
   activePromo: {
     code: string;
     active: boolean;
     discountLabelPl?: string;
     discountLabelEn?: string;
     discountLabelRo?: string;
-  };
+  } | null;
   updatedAt: string;
 }
 

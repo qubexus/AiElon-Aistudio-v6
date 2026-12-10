@@ -18,18 +18,19 @@ export const CACHE_VERSION = "v1";
  * automatically deletes any older "ask-elon-*" runtime caches on SW activate.
  */
 function swCacheCleanupPlugin(cacheVersion: string): Plugin {
-  const expectedSuffix = `-${cacheVersion}`;
+  const activePrefix = `askelon-${cacheVersion}-`;
   const scriptSource = [
     `// Auto-generated cache cleanup for Ask Elon PWA (${cacheVersion})`,
     `self.addEventListener("activate", function (event) {`,
-    `  var expectedSuffix = ${JSON.stringify(expectedSuffix)};`,
+    `  var activePrefix = ${JSON.stringify(activePrefix)};`,
     `  event.waitUntil(`,
     `    caches.keys().then(function (keys) {`,
     `      return Promise.all(`,
     `        keys`,
     `          .filter(function (key) {`,
     `            return (`,
-    `              (key.indexOf("ask-elon-") === 0 && !key.endsWith(expectedSuffix)) ||`,
+    `              (key.indexOf("askelon-") === 0 && key.indexOf(activePrefix) !== 0) ||`,
+    `              key.indexOf("ask-elon-") === 0 ||`,
     `              key === "google-fonts-cache" ||`,
     `              key === "gstatic-fonts-cache"`,
     `            );`,
@@ -85,16 +86,7 @@ export default defineConfig(({ command }) => {
         selfDestroying: false,
         registerType: "autoUpdate",
         injectRegister: null,
-        includeAssets: [
-          "favicon.ico",
-          "favicon.png",
-          "apple-touch-icon.png",
-          "pwa-192x192.png",
-          "pwa-512x512.png",
-          "pwa-maskable-512x512.png",
-          "brand/*.png",
-          "brand/*.webp",
-        ],
+        includeManifestIcons: false,
         manifest: {
           id: "/",
           name: "Ask Elon - UK Employment Law Companion",
@@ -128,8 +120,15 @@ export default defineConfig(({ command }) => {
           ],
         },
         workbox: {
-          cacheId: "askelon-v1",
+          cacheId: `askelon-${CACHE_VERSION}`,
           globPatterns: ["**/*.{js,css,html,ico,png,svg,webp,woff2}"],
+          globIgnores: [
+            "**/node_modules/**/*",
+            "sw.js",
+            "workbox-*.js",
+            "sw-cache-cleanup.js",
+            "assets/aistudio/**",
+          ],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           navigateFallback: "/index.html",
           navigateFallbackDenylist: [

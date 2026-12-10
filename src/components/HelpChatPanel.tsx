@@ -14,6 +14,7 @@ import {
   askAppHelpChat,
   HelpChatHistoryTurn,
   HelpChatRateLimitError,
+  HelpChatAuthError,
 } from "../services/helpService";
 import {
   sendSupportMessage,
@@ -113,6 +114,8 @@ export const HelpChatPanel: React.FC<HelpChatPanelProps> = ({
     } catch (err: any) {
       if (err instanceof HelpChatRateLimitError) {
         setErrorBanner(t("helpChatRateLimitError"));
+      } else if (err instanceof HelpChatAuthError || err?.name === "HelpChatAuthError") {
+        setErrorBanner(t("helpChatSignInRequired"));
       } else {
         setErrorBanner(t("helpChatGeneralError"));
       }

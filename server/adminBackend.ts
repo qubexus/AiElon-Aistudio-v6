@@ -278,7 +278,7 @@ interface LocalServerMirror {
   accessLogs: AccessLogItem[];
   auditLogs: AdminAuditLogItem[];
   usage: Record<string, UserStorageRecord>;
-  activePromo: ActivePromoConfig;
+  activePromo: ActivePromoConfig | null;
 }
 
 const IS_CLOUD_OR_PROD_RUNTIME =
@@ -302,7 +302,6 @@ const MIRROR_FILE_PATH = path.resolve(ADMIN_RUNTIME_DIR, '.aistudio-admin-store.
 const POPUPS_UPLOAD_DIR = path.resolve(ADMIN_RUNTIME_DIR, 'popups');
 
 function createDefaultMirror(): LocalServerMirror {
-  const nowIso = new Date().toISOString();
   return {
     users: {},
     admins: {},
@@ -317,17 +316,7 @@ function createDefaultMirror(): LocalServerMirror {
     accessLogs: [],
     auditLogs: [],
     usage: {},
-    activePromo: {
-      code: 'START50',
-      stripePromotionCodeId: null,
-      discountPercent: 50,
-      firstMonthPrice: '4.99',
-      basePrice: '9.99',
-      currency: 'GBP',
-      active: true,
-      updatedAt: nowIso,
-      updatedBy: BOOTSTRAPPED_ADMIN_EMAIL,
-    },
+    activePromo: null,
   };
 }
 
@@ -353,7 +342,7 @@ function loadServerMirror(): void {
         accessLogs: Array.isArray(parsed.accessLogs) ? parsed.accessLogs : def.accessLogs,
         auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : def.auditLogs,
         usage: parsed.usage || def.usage,
-        activePromo: parsed.activePromo || def.activePromo,
+        activePromo: parsed.activePromo ?? def.activePromo,
       };
     }
   } catch (err) {
@@ -1145,7 +1134,7 @@ export function registerAdminBackend(app: Express, deps: AdminBackendDeps) {
             grantedAt: typeof d.grantedAt === 'string' ? d.grantedAt : existing?.grantedAt || null,
             grantReason: typeof d.grantReason === 'string' ? d.grantReason : existing?.grantReason || null,
             promoCode: typeof d.promoCode === 'string' ? d.promoCode : existing?.promoCode || null,
-            amountGbp: existing?.amountGbp ?? 9.99,
+            amountGbp: typeof d.amountGbp === 'number' ? d.amountGbp : existing?.amountGbp ?? 0,
             updatedAt: typeof d.updatedAt === 'string' ? d.updatedAt : existing?.updatedAt || new Date().toISOString(),
           };
         }
@@ -1173,7 +1162,7 @@ export function registerAdminBackend(app: Express, deps: AdminBackendDeps) {
               grantedAt: typeof d.grantedAt === 'string' ? d.grantedAt : existing?.grantedAt || null,
               grantReason: typeof d.grantReason === 'string' ? d.grantReason : existing?.grantReason || null,
               promoCode: typeof d.promoCode === 'string' ? d.promoCode : existing?.promoCode || null,
-              amountGbp: existing?.amountGbp ?? 9.99,
+              amountGbp: typeof d.amountGbp === 'number' ? d.amountGbp : existing?.amountGbp ?? 0,
               updatedAt: typeof d.updatedAt === 'string' ? d.updatedAt : existing?.updatedAt || new Date().toISOString(),
             };
           }
@@ -1222,7 +1211,7 @@ export function registerAdminBackend(app: Express, deps: AdminBackendDeps) {
               email: typeof m.email === 'string' ? m.email : '',
               displayName: typeof m.displayName === 'string' ? m.displayName : 'Użytkownik',
               subject: typeof m.subject === 'string' && m.subject.trim() ? m.subject : 'Wiadomość do pomocy Ask Elon',
-              status: m.status === 'answered' ? 'open' : 'open',
+              status: m.status === 'answered' || m.status === 'closed' ? 'closed' : 'open',
               createdAt,
               lastMessageAt: messages[messages.length - 1].createdAt,
               lastMessageAtMs: messages[messages.length - 1].createdAtMs,
@@ -1310,9 +1299,370 @@ export function registerAdminBackend(app: Express, deps: AdminBackendDeps) {
     });
   });
 
-  // 1.9 GET /api/promo/active — active promotion code displayed across the app (PL / EN / RO)
+  // ===========================================================================
+  // LIVE SOURCE HELPERS (Firebase Auth, Firestore, Stripe) — NO MIRROR FALLBACK
+  // ===========================================================================
+
+  type StripeMode = 'test' | 'live' | 'unavailable';
+
+  interface DashboardTileStatus<T> {
+    value: T | null;
+    source: string;
+    ok: boolean;
+    error: string | null;
+  }
+
+  interface LivePromoSummary {
+    code: string;
+    stripePromotionCodeId: string | null;
+    couponId: string | null;
+    percentOff: number | null;
+    amountOffGbp: number | null;
+    currency: string;
+    duration: string | null;
+    durationInMonths: number | null;
+    timesRedeemed: number;
+    maxRedemptions: number | null;
+    expiresAt: string | null;
+    active: boolean;
+    livemode?: boolean;
+  }
+
+  function sanitizeLiveError(sourceLabel: string, err: unknown): string {
+    const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : String(err || '');
+    const lower = raw.toLowerCase();
+    if (
+      isFirestorePermError(err) ||
+      lower.includes('permission_denied') ||
+      lower.includes('insufficient permission') ||
+      lower.includes('missing or insufficient permissions')
+    ) {
+      return `${sourceLabel}: brak uprawnień`;
+    }
+    if (lower.includes('could not load the default credentials') || lower.includes('unavailable')) {
+      return `${sourceLabel}: niedostępny`;
+    }
+    const redacted = raw
+      .replace(/\b(?:sk|pk|rk)_(?:test|live)_[a-zA-Z0-9]+\b/g, '[REDACTED]')
+      .replace(/\bwhsec_[a-zA-Z0-9]+\b/g, '[REDACTED]')
+      .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
+      .trim();
+    if (!redacted) return `${sourceLabel}: błąd odczytu`;
+    return `${sourceLabel}: ${redacted.slice(0, 120)}`;
+  }
+
+  function detectStripeModeFromKey(): StripeMode {
+    const key = (process.env.STRIPE_SECRET_KEY || '').trim();
+    if (key.startsWith('sk_test_') || key.startsWith('rk_test_')) return 'test';
+    if (key.startsWith('sk_live_') || key.startsWith('rk_live_')) return 'live';
+    return 'unavailable';
+  }
+
+  async function queryFirestoreCollectionLive(
+    collectionName: string,
+    idToken?: string,
+    filter?: { field: string; value: string }
+  ): Promise<Record<string, unknown>[]> {
+    let adminErr: unknown = null;
+    try {
+      const db = deps.getAdminFirestore();
+      const baseRef = db.collection(collectionName);
+      const snap = filter
+        ? await baseRef.where(filter.field, '==', filter.value).get()
+        : await baseRef.get();
+      return snap.docs.map((doc) => {
+        const raw = doc.data() || {};
+        const normalized: Record<string, unknown> = { id: doc.id };
+        for (const [k, v] of Object.entries(raw)) {
+          if (v && typeof v === 'object' && typeof (v as { toDate?: () => Date }).toDate === 'function') {
+            normalized[k] = (v as { toDate: () => Date }).toDate().toISOString();
+          } else {
+            normalized[k] = v;
+          }
+        }
+        return normalized;
+      });
+    } catch (err) {
+      adminErr = err;
+    }
+
+    // If Admin SDK lacks IAM in preview, attempt Firestore REST with the verified admin token
+    if (adminErr && isFirestorePermError(adminErr) && deps.projectId && idToken) {
+      const dbSegment = encodeURIComponent(deps.databaseId || '(default)');
+      const docs: Record<string, unknown>[] = [];
+      let nextPageToken = '';
+      for (let page = 0; page < 20; page++) {
+        const pageParam = nextPageToken ? `&pageToken=${encodeURIComponent(nextPageToken)}` : '';
+        const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(deps.projectId)}/databases/${dbSegment}/documents/${encodeURIComponent(collectionName)}?pageSize=300${pageParam}`;
+        const resp = await fetch(url, {
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+        if (!resp.ok) {
+          if (resp.status === 401 || resp.status === 403) {
+            throw new Error('PERMISSION_DENIED');
+          }
+          throw new Error(`HTTP ${resp.status}`);
+        }
+        const payload = (await resp.json()) as {
+          documents?: { name: string; fields?: Record<string, Record<string, unknown>> }[];
+          nextPageToken?: string;
+        };
+        if (Array.isArray(payload.documents)) {
+          for (const d of payload.documents) {
+            const decoded = decodeFirestoreRestDoc(d);
+            if (!filter || String(decoded[filter.field] ?? '') === filter.value) {
+              docs.push(decoded);
+            }
+          }
+        }
+        if (!payload.nextPageToken) break;
+        nextPageToken = payload.nextPageToken;
+      }
+      return docs;
+    }
+
+    throw adminErr instanceof Error ? adminErr : new Error(String(adminErr || 'Firestore unavailable'));
+  }
+
+  async function resolveStripeCoupon(
+    stripe: Stripe,
+    couponOrId: unknown,
+    cache: Map<string, Stripe.Coupon | null>
+  ): Promise<Stripe.Coupon | null> {
+    if (!couponOrId) return null;
+    if (typeof couponOrId === 'object' && couponOrId !== null && 'id' in couponOrId) {
+      return couponOrId as Stripe.Coupon;
+    }
+    if (typeof couponOrId === 'string' && couponOrId.trim()) {
+      const id = couponOrId.trim();
+      if (cache.has(id)) return cache.get(id) ?? null;
+      try {
+        const fetched = await stripe.coupons.retrieve(id);
+        cache.set(id, fetched);
+        return fetched;
+      } catch {
+        cache.set(id, null);
+        return null;
+      }
+    }
+    return null;
+  }
+
+  function extractCouponRefFromDiscount(discount: unknown): unknown {
+    if (!discount || typeof discount !== 'object') return null;
+    const d = discount as {
+      source?: { coupon?: unknown };
+      coupon?: unknown;
+    };
+    return d.source?.coupon ?? d.coupon ?? null;
+  }
+
+  function extractCouponRefFromPromotionCode(pc: Stripe.PromotionCode): unknown {
+    const anyPc = pc as unknown as {
+      promotion?: { coupon?: unknown };
+      coupon?: unknown;
+    };
+    return anyPc.promotion?.coupon ?? anyPc.coupon ?? null;
+  }
+
+  function normalizeAmountToMonthlyMinor(
+    minorAmount: number,
+    interval: string | null | undefined,
+    intervalCountRaw: number | null | undefined
+  ): number {
+    const count = typeof intervalCountRaw === 'number' && intervalCountRaw > 0 ? intervalCountRaw : 1;
+    switch (interval) {
+      case 'year':
+        return minorAmount / (12 * count);
+      case 'week':
+        return (minorAmount * 52) / (12 * count);
+      case 'day':
+        return (minorAmount * 365) / (12 * count);
+      case 'month':
+      default:
+        return minorAmount / count;
+    }
+  }
+
+  async function computeSubscriptionMonthlyGbp(
+    stripe: Stripe,
+    s: Stripe.Subscription,
+    couponCache: Map<string, Stripe.Coupon | null>
+  ): Promise<{ monthlyGbp: number; currency: string; isGbp: boolean }> {
+    const items = Array.isArray(s.items?.data) ? s.items.data : [];
+    let grossMonthlyMinor = 0;
+    let primaryInterval: string | null | undefined = 'month';
+    let primaryIntervalCount = 1;
+    let currency = 'gbp';
+    let hasPricedItem = false;
+
+    for (const item of items) {
+      const price = item.price;
+      const unitAmount = typeof price?.unit_amount === 'number' ? price.unit_amount : null;
+      if (unitAmount === null) continue;
+      hasPricedItem = true;
+      const qty = typeof item.quantity === 'number' && item.quantity > 0 ? item.quantity : 1;
+      const interval = price?.recurring?.interval;
+      const intervalCount = price?.recurring?.interval_count ?? 1;
+      if (price?.currency) {
+        currency = String(price.currency).toLowerCase();
+      }
+      if (!primaryInterval || grossMonthlyMinor === 0) {
+        primaryInterval = interval;
+        primaryIntervalCount = intervalCount;
+      }
+      grossMonthlyMinor += normalizeAmountToMonthlyMinor(unitAmount * qty, interval, intervalCount);
+    }
+
+    if (!hasPricedItem || grossMonthlyMinor <= 0) {
+      return { monthlyGbp: 0, currency, isGbp: currency === 'gbp' };
+    }
+
+    // Collect active discounts from both `discounts` array (Stripe v23+) and legacy `discount`
+    const rawDiscounts: unknown[] = [];
+    const anySub = s as unknown as {
+      discounts?: unknown[];
+      discount?: unknown;
+    };
+    if (Array.isArray(anySub.discounts) && anySub.discounts.length > 0) {
+      rawDiscounts.push(...anySub.discounts);
+    } else if (anySub.discount) {
+      rawDiscounts.push(anySub.discount);
+    }
+
+    let netMonthlyMinor = grossMonthlyMinor;
+    for (const rawDiscount of rawDiscounts) {
+      if (!rawDiscount || typeof rawDiscount !== 'object') continue;
+      const dObj = rawDiscount as { end?: number | null };
+      if (typeof dObj.end === 'number' && dObj.end * 1000 <= Date.now()) {
+        continue;
+      }
+      const couponRef = extractCouponRefFromDiscount(rawDiscount);
+      const coupon = await resolveStripeCoupon(stripe, couponRef, couponCache);
+      if (!coupon) continue;
+      if (typeof coupon.percent_off === 'number' && coupon.percent_off > 0) {
+        netMonthlyMinor = netMonthlyMinor * Math.max(0, 1 - coupon.percent_off / 100);
+      } else if (typeof coupon.amount_off === 'number' && coupon.amount_off > 0) {
+        const discountMonthlyMinor = normalizeAmountToMonthlyMinor(
+          coupon.amount_off,
+          primaryInterval,
+          primaryIntervalCount
+        );
+        netMonthlyMinor = Math.max(0, netMonthlyMinor - discountMonthlyMinor);
+      }
+    }
+
+    return {
+      monthlyGbp: Number((Math.max(0, netMonthlyMinor) / 100).toFixed(2)),
+      currency,
+      isGbp: currency === 'gbp',
+    };
+  }
+
+  async function fetchAllStripeSubscriptionsByStatus(
+    stripe: Stripe,
+    status: 'active' | 'trialing' | 'all'
+  ): Promise<Stripe.Subscription[]> {
+    const results: Stripe.Subscription[] = [];
+    let startingAfter: string | undefined = undefined;
+    for (let page = 0; page < 50; page++) {
+      const resp = await stripe.subscriptions.list({
+        status,
+        limit: 100,
+        starting_after: startingAfter,
+        expand: ['data.customer', 'data.discounts'],
+      });
+      results.push(...resp.data);
+      if (!resp.has_more || resp.data.length === 0) break;
+      startingAfter = resp.data[resp.data.length - 1].id;
+    }
+    return results;
+  }
+
+  async function fetchAllStripePromotionCodes(
+    stripe: Stripe,
+    activeOnly: boolean
+  ): Promise<{ codes: LivePromoSummary[]; livemode: boolean | null }> {
+    const couponCache = new Map<string, Stripe.Coupon | null>();
+    const items: LivePromoSummary[] = [];
+    let startingAfter: string | undefined = undefined;
+    let detectedLivemode: boolean | null = null;
+
+    for (let page = 0; page < 20; page++) {
+      const resp = await stripe.promotionCodes.list({
+        ...(activeOnly ? { active: true } : {}),
+        limit: 100,
+        starting_after: startingAfter,
+      });
+      for (const pc of resp.data) {
+        if (detectedLivemode === null && typeof pc.livemode === 'boolean') {
+          detectedLivemode = pc.livemode;
+        }
+        const coupon = await resolveStripeCoupon(stripe, extractCouponRefFromPromotionCode(pc), couponCache);
+        const nowMs = Date.now();
+        const notExpired = !pc.expires_at || pc.expires_at * 1000 > nowMs;
+        const underMax = !pc.max_redemptions || (pc.times_redeemed || 0) < pc.max_redemptions;
+        const couponValid = coupon ? coupon.valid !== false : true;
+        const isEffectivelyActive = Boolean(pc.active && notExpired && underMax && couponValid);
+
+        if (activeOnly && !isEffectivelyActive) continue;
+
+        items.push({
+          code: pc.code,
+          stripePromotionCodeId: pc.id,
+          couponId: coupon?.id || null,
+          percentOff: typeof coupon?.percent_off === 'number' ? coupon.percent_off : null,
+          amountOffGbp: typeof coupon?.amount_off === 'number' ? Number((coupon.amount_off / 100).toFixed(2)) : null,
+          currency: (coupon?.currency || 'gbp').toUpperCase(),
+          duration: coupon?.duration || null,
+          durationInMonths: coupon?.duration_in_months ?? null,
+          timesRedeemed: pc.times_redeemed || 0,
+          maxRedemptions: pc.max_redemptions ?? null,
+          expiresAt: pc.expires_at ? new Date(pc.expires_at * 1000).toISOString() : null,
+          active: isEffectivelyActive,
+          livemode: pc.livemode,
+        });
+      }
+      if (!resp.has_more || resp.data.length === 0) break;
+      startingAfter = resp.data[resp.data.length - 1].id;
+    }
+
+    return { codes: items, livemode: detectedLivemode };
+  }
+
+  let publicActivePromoCache: { expiresAt: number; payload: LivePromoSummary | null } | null = null;
+
+  // 1.9 GET /api/promo/active — live active promotion code from Stripe (no hard-coded START50)
   app.get('/api/promo/active', async (_req: Request, res: Response) => {
-    return res.status(200).json(serverMirror.activePromo);
+    const nowMs = Date.now();
+    if (publicActivePromoCache && publicActivePromoCache.expiresAt > nowMs) {
+      const cached = publicActivePromoCache.payload;
+      if (!cached) {
+        return res.status(200).json({ active: false, code: null, stripePromotionCodeId: null });
+      }
+      return res.status(200).json(cached);
+    }
+
+    const stripe = deps.getStripe();
+    if (!stripe) {
+      return res.status(200).json({ active: false, code: null, stripePromotionCodeId: null });
+    }
+
+    try {
+      const { codes } = await fetchAllStripePromotionCodes(stripe, true);
+      const preferredCode = serverMirror.activePromo?.code?.toUpperCase() || null;
+      const picked =
+        (preferredCode ? codes.find((c) => c.code.toUpperCase() === preferredCode) : null) ||
+        codes[0] ||
+        null;
+      publicActivePromoCache = { expiresAt: nowMs + 30_000, payload: picked };
+      if (!picked) {
+        return res.status(200).json({ active: false, code: null, stripePromotionCodeId: null });
+      }
+      return res.status(200).json(picked);
+    } catch {
+      return res.status(200).json({ active: false, code: null, stripePromotionCodeId: null });
+    }
   });
 
   // 1.10 & 1.3 POST /api/activity/session — records login or app_open with IP, city, country, UK time, device/OS/browser
@@ -1862,133 +2212,571 @@ export function registerAdminBackend(app: Express, deps: AdminBackendDeps) {
   // ADMIN PANEL ROUTES (/api/admin/* — Strictly protected by requireAdmin)
   // ===========================================================================
 
-  // 1.2 GET /api/admin/dashboard — Pulpit (liczby na żywo)
+  // 1.2 GET /api/admin/dashboard — Pulpit (live queries only: Firebase Auth, Firestore, Stripe)
   app.get('/api/admin/dashboard', requireAdmin, async (req: Request, res: Response) => {
     const caller = (req as Request & { caller: VerifiedCaller }).caller;
-    const users = await syncAllUsersFromAuthAndFirestore(caller.idToken);
-
     const now = new Date();
     const { ukDate: todayUk } = formatUkDateParts(now);
     const sevenDaysAgoMs = now.getTime() - 7 * 24 * 3600 * 1000;
-
-    let newToday = 0;
-    let newThisWeek = 0;
-    let activeToday = 0;
-
-    const activeUidsToday = new Set<string>();
-    for (const ev of serverMirror.activityEvents) {
-      if (ev.ukDate === todayUk) {
-        activeUidsToday.add(ev.uid);
-      }
-    }
-
-    for (const u of users) {
-      const createdDateParts = formatUkDateParts(new Date(u.createdAt));
-      if (createdDateParts.ukDate === todayUk) newToday++;
-      if (new Date(u.createdAt).getTime() >= sevenDaysAgoMs) newThisWeek++;
-      if (u.lastEntryAt && formatUkDateParts(new Date(u.lastEntryAt)).ukDate === todayUk) {
-        activeUidsToday.add(u.uid);
-      }
-    }
-    activeToday = activeUidsToday.size;
-
-    // PRO count (paid Stripe vs admin_grant) & MRR
-    let proStripeCount = 0;
-    let proAdminGrantCount = 0;
-    let mrrGbp = 0;
-
-    // Also query live Stripe subscriptions if Stripe is configured
     const stripe = deps.getStripe();
-    if (stripe) {
-      try {
-        const stripeSubs = await stripe.subscriptions.list({
-          status: 'active',
-          limit: 100,
-        });
-        for (const s of stripeSubs.data) {
-          const uid = s.metadata?.firebaseUid;
-          const unitAmount = s.items?.data?.[0]?.price?.unit_amount ?? 999;
-          let amountGbp = unitAmount / 100;
-          if (s.discount?.coupon?.percent_off) {
-            amountGbp = Number((amountGbp * (1 - s.discount.coupon.percent_off / 100)).toFixed(2));
+    let stripeMode: StripeMode = stripe ? detectStripeModeFromKey() : 'unavailable';
+
+    type AuthUserSummary = {
+      uid: string;
+      email: string;
+      emailVerified: boolean;
+      createdAtMs: number | null;
+      lastSignInMs: number | null;
+    };
+
+    // Execute every live data source independently so one failure never blanks the panel
+    const [
+      authResult,
+      firestoreUsersResult,
+      activityCountsResult,
+      activityEventsResult,
+      stripeSubsResult,
+      adminGrantSubsResult,
+      stripePromosResult,
+      supportThreadsResult,
+      legacySupportResult,
+      usageResult,
+    ] = await Promise.allSettled([
+      // 1. Firebase Auth Admin SDK — ALL pages via pageToken
+      (async (): Promise<Map<string, AuthUserSummary>> => {
+        const adminAuth = deps.getAdminAuth();
+        const map = new Map<string, AuthUserSummary>();
+        let pageToken: string | undefined = undefined;
+        do {
+          const listRes = await adminAuth.listUsers(1000, pageToken);
+          for (const u of listRes.users) {
+            const createdMs = u.metadata?.creationTime ? Date.parse(u.metadata.creationTime) : NaN;
+            const lastSignInMs = u.metadata?.lastSignInTime ? Date.parse(u.metadata.lastSignInTime) : NaN;
+            map.set(u.uid, {
+              uid: u.uid,
+              email: (u.email || '').trim().toLowerCase(),
+              emailVerified: Boolean(u.emailVerified),
+              createdAtMs: Number.isFinite(createdMs) ? createdMs : null,
+              lastSignInMs: Number.isFinite(lastSignInMs) ? lastSignInMs : null,
+            });
           }
+          pageToken = listRes.pageToken;
+        } while (pageToken);
+        return map;
+      })(),
+
+      // 2. Firestore /users (enrichment only — never adds deleted Auth users)
+      queryFirestoreCollectionLive('users', caller.idToken),
+
+      // 3. Firestore activity_counts for today (Europe/London)
+      queryFirestoreCollectionLive('activity_counts', caller.idToken, { field: 'date', value: todayUk }),
+
+      // 4. Firestore activity_events for today (Europe/London)
+      queryFirestoreCollectionLive('activity_events', caller.idToken, { field: 'ukDate', value: todayUk }),
+
+      // 5. Stripe active + trialing subscriptions (paginated)
+      (async () => {
+        if (!stripe) {
+          throw new Error('Stripe niedostępny');
+        }
+        const [activeSubs, trialingSubs] = await Promise.all([
+          fetchAllStripeSubscriptionsByStatus(stripe, 'active'),
+          fetchAllStripeSubscriptionsByStatus(stripe, 'trialing'),
+        ]);
+        const couponCache = new Map<string, Stripe.Coupon | null>();
+        const pricedActive = await Promise.all(
+          activeSubs.map(async (s) => ({
+            sub: s,
+            pricing: await computeSubscriptionMonthlyGbp(stripe, s, couponCache),
+          }))
+        );
+        return { pricedActive, trialingSubs };
+      })(),
+
+      // 6. Firestore subscriptions (for admin_grant PRO)
+      queryFirestoreCollectionLive('subscriptions', caller.idToken),
+
+      // 7. Stripe active promotion codes
+      (async () => {
+        if (!stripe) {
+          throw new Error('Stripe niedostępny');
+        }
+        return fetchAllStripePromotionCodes(stripe, true);
+      })(),
+
+      // 8. Firestore support_threads
+      queryFirestoreCollectionLive('support_threads', caller.idToken),
+
+      // 9. Firestore legacy support_messages
+      queryFirestoreCollectionLive('support_messages', caller.idToken),
+
+      // 10. Firestore usage
+      queryFirestoreCollectionLive('usage', caller.idToken),
+    ]);
+
+    // -------------------------------------------------------------------------
+    // Tile 1: Users (Firebase Auth Admin SDK + optional Firestore /users enrich)
+    // -------------------------------------------------------------------------
+    const authUsersMap = authResult.status === 'fulfilled' ? authResult.value : null;
+    const verifiedEmailToUid = new Map<string, string>();
+    const firestoreUsersByUid = new Map<string, Record<string, unknown>>();
+    if (firestoreUsersResult.status === 'fulfilled') {
+      for (const doc of firestoreUsersResult.value) {
+        const uid = String(doc.uid || doc.id || '');
+        if (uid) firestoreUsersByUid.set(uid, doc);
+      }
+    }
+
+    let usersTile: DashboardTileStatus<{
+      totalUsers: number;
+      newToday: number;
+      newThisWeek: number;
+    }>;
+
+    if (authUsersMap) {
+      let newToday = 0;
+      let newThisWeek = 0;
+      for (const u of authUsersMap.values()) {
+        if (u.emailVerified && u.email) {
+          verifiedEmailToUid.set(u.email, u.uid);
+        }
+        if (u.createdAtMs !== null) {
+          if (formatUkDateParts(new Date(u.createdAtMs)).ukDate === todayUk) {
+            newToday++;
+          }
+          if (u.createdAtMs >= sevenDaysAgoMs) {
+            newThisWeek++;
+          }
+        }
+      }
+      usersTile = {
+        value: {
+          totalUsers: authUsersMap.size,
+          newToday,
+          newThisWeek,
+        },
+        source: 'Firebase Auth Admin SDK',
+        ok: true,
+        error: null,
+      };
+    } else {
+      usersTile = {
+        value: null,
+        source: 'Firebase Auth Admin SDK',
+        ok: false,
+        error: sanitizeLiveError('Firebase Auth', authResult.reason),
+      };
+    }
+
+    // -------------------------------------------------------------------------
+    // Tile 2 & Tile 5: Activity today, Actions today & Data pulls today
+    // -------------------------------------------------------------------------
+    let activityTile: DashboardTileStatus<{
+      activeToday: number;
+      totalActionsToday: number;
+    }>;
+    let pullsTile: DashboardTileStatus<{
+      totalPullsToday: number;
+    }>;
+
+    if (activityCountsResult.status === 'fulfilled' || activityEventsResult.status === 'fulfilled') {
+      const activeUidsToday = new Set<string>();
+      const countedUidsFromDaily = new Set<string>();
+      let totalActionsToday = 0;
+      let totalPullsToday = 0;
+
+      if (activityCountsResult.status === 'fulfilled') {
+        for (const doc of activityCountsResult.value) {
+          const uid = String(doc.uid || '');
+          const actionsMap =
+            doc.actions && typeof doc.actions === 'object' ? (doc.actions as Record<string, unknown>) : {};
+          const pullsMap =
+            doc.pulls && typeof doc.pulls === 'object'
+              ? (doc.pulls as Record<string, { total?: unknown }>)
+              : {};
+
+          let docActions = 0;
+          for (const val of Object.values(actionsMap)) {
+            const n = Number(val);
+            if (Number.isFinite(n) && n > 0) docActions += n;
+          }
+          let docPulls = 0;
+          for (const pVal of Object.values(pullsMap)) {
+            const n = Number(pVal?.total);
+            if (Number.isFinite(n) && n > 0) docPulls += n;
+          }
+
+          totalActionsToday += docActions;
+          totalPullsToday += docPulls;
           if (uid) {
-            const existing = serverMirror.subscriptions[uid];
-            if (!existing || existing.source !== 'admin_grant') {
-              const periodEndSec = (s as unknown as { current_period_end?: number }).current_period_end;
-              serverMirror.subscriptions[uid] = {
-                uid,
-                status: s.status,
-                source: 'stripe',
-                stripeCustomerId: typeof s.customer === 'string' ? s.customer : s.customer?.id || null,
-                stripeSubscriptionId: s.id,
-                paidUntil: typeof periodEndSec === 'number' ? new Date(periodEndSec * 1000).toISOString() : null,
-                cancelAtPeriodEnd: Boolean(s.cancel_at_period_end),
-                grantedBy: null,
-                grantedAt: null,
-                grantReason: null,
-                promoCode: existing?.promoCode || null,
-                amountGbp,
-                updatedAt: new Date().toISOString(),
-              };
+            countedUidsFromDaily.add(uid);
+            if (docActions > 0 || docPulls > 0) {
+              activeUidsToday.add(uid);
             }
           }
         }
-      } catch {
-        // ignore stripe read error
       }
+
+      if (activityEventsResult.status === 'fulfilled') {
+        for (const ev of activityEventsResult.value) {
+          const uid = String(ev.uid || '');
+          if (uid) activeUidsToday.add(uid);
+          // Avoid double-counting UIDs already aggregated in activity_counts for today
+          if (uid && countedUidsFromDaily.has(uid)) continue;
+          const cnt = typeof ev.count === 'number' && ev.count > 0 ? ev.count : 1;
+          if (ev.category === 'data_pull') {
+            totalPullsToday += cnt;
+          } else {
+            totalActionsToday += cnt;
+          }
+        }
+      }
+
+      // Include Auth users whose Firestore /users.lastEntryAt is today UK
+      if (authUsersMap && firestoreUsersResult.status === 'fulfilled') {
+        for (const uid of authUsersMap.keys()) {
+          const uDoc = firestoreUsersByUid.get(uid);
+          const lastEntryAt = typeof uDoc?.lastEntryAt === 'string' ? uDoc.lastEntryAt : null;
+          if (lastEntryAt) {
+            const parsedMs = Date.parse(lastEntryAt);
+            if (Number.isFinite(parsedMs) && formatUkDateParts(new Date(parsedMs)).ukDate === todayUk) {
+              activeUidsToday.add(uid);
+            }
+          }
+        }
+      }
+
+      activityTile = {
+        value: {
+          activeToday: activeUidsToday.size,
+          totalActionsToday,
+        },
+        source: 'Firestore (activity_events, activity_counts)',
+        ok: true,
+        error: null,
+      };
+      pullsTile = {
+        value: {
+          totalPullsToday,
+        },
+        source: 'Firestore (activity_events, activity_counts)',
+        ok: true,
+        error: null,
+      };
+    } else {
+      const errMsg = sanitizeLiveError('Firestore', activityCountsResult.reason || activityEventsResult.reason);
+      activityTile = {
+        value: null,
+        source: 'Firestore (activity_events, activity_counts)',
+        ok: false,
+        error: errMsg,
+      };
+      pullsTile = {
+        value: null,
+        source: 'Firestore (activity_events, activity_counts)',
+        ok: false,
+        error: errMsg,
+      };
     }
 
-    for (const u of users) {
-      const subEval = evaluateAdminGrantOrSubscription(u.uid, serverMirror.subscriptions[u.uid]);
-      if (subEval.active) {
-        if (subEval.source === 'admin_grant') {
-          proAdminGrantCount++;
+    // -------------------------------------------------------------------------
+    // Tile 3 & Tile 4: Active PRO (Stripe + admin_grant) & MRR (Stripe)
+    // -------------------------------------------------------------------------
+    let stripeActiveCount: number | null = null;
+    let stripeTrialingCount = 0;
+    let stripeCancelAtPeriodEndCount = 0;
+    let stripeMatchedCount = 0;
+    let stripeUnmatchedCount = 0;
+    let stripeMrrGbp: number | null = null;
+    let stripeSubsError: string | null = null;
+
+    if (stripeSubsResult.status === 'fulfilled') {
+      const { pricedActive, trialingSubs } = stripeSubsResult.value;
+      const sampleSub = pricedActive[0]?.sub || trialingSubs[0];
+      if (sampleSub && typeof sampleSub.livemode === 'boolean') {
+        stripeMode = sampleSub.livemode ? 'live' : 'test';
+      }
+
+      let totalMrr = 0;
+      let cancelAtEnd = 0;
+      let matched = 0;
+      let unmatched = 0;
+
+      for (const { sub, pricing } of pricedActive) {
+        const customerObj =
+          typeof sub.customer === 'object' && sub.customer && !('deleted' in sub.customer)
+            ? sub.customer
+            : null;
+        const candidateUid =
+          sub.metadata?.firebaseUid ||
+          sub.metadata?.uid ||
+          customerObj?.metadata?.firebaseUid ||
+          customerObj?.metadata?.uid ||
+          (customerObj?.email
+            ? verifiedEmailToUid.get(customerObj.email.trim().toLowerCase()) || null
+            : null);
+
+        if (candidateUid && (!authUsersMap || authUsersMap.has(candidateUid))) {
+          matched++;
         } else {
-          proStripeCount++;
-          const amount = serverMirror.subscriptions[u.uid]?.amountGbp ?? 9.99;
-          mrrGbp += amount;
+          unmatched++;
+        }
+
+        if (sub.cancel_at_period_end) {
+          cancelAtEnd++;
+        }
+        if (pricing.isGbp) {
+          totalMrr += pricing.monthlyGbp;
         }
       }
+
+      stripeActiveCount = pricedActive.length;
+      stripeTrialingCount = trialingSubs.length;
+      stripeCancelAtPeriodEndCount = cancelAtEnd;
+      stripeMatchedCount = matched;
+      stripeUnmatchedCount = unmatched;
+      stripeMrrGbp = Number(totalMrr.toFixed(2));
+    } else {
+      stripeSubsError = !stripe
+        ? 'Stripe niedostępny'
+        : sanitizeLiveError('Stripe', stripeSubsResult.reason);
     }
 
-    const openSupportThreads = Object.values(serverMirror.supportThreads).filter((t) => t.status === 'open').length;
-    const unreadSupportThreads = Object.values(serverMirror.supportThreads).filter((t) => t.unreadByAdmin).length;
-
-    let totalBytesUsed = 0;
-    for (const usageRec of Object.values(serverMirror.usage)) {
-      totalBytesUsed += Math.max(0, usageRec.bytesUsed || 0);
-    }
-
-    let totalPullsToday = 0;
-    let totalActionsToday = 0;
-    for (const countRec of Object.values(serverMirror.activityCounts)) {
-      if (countRec.date === todayUk) {
-        for (const p of Object.values(countRec.pulls)) {
-          totalPullsToday += p.total || 0;
+    let adminGrantActiveCount: number | null = null;
+    let adminGrantError: string | null = null;
+    if (adminGrantSubsResult.status === 'fulfilled') {
+      const nowMs = now.getTime();
+      let count = 0;
+      for (const doc of adminGrantSubsResult.value) {
+        if (doc.source !== 'admin_grant') continue;
+        const status = String(doc.status || '');
+        if (status !== 'active' && status !== 'trialing') continue;
+        const paidUntil = typeof doc.paidUntil === 'string' && doc.paidUntil.trim() ? doc.paidUntil : null;
+        if (paidUntil) {
+          const untilMs = Date.parse(paidUntil);
+          if (Number.isFinite(untilMs) && untilMs <= nowMs) continue;
         }
-        for (const aCount of Object.values(countRec.actions)) {
-          totalActionsToday += aCount || 0;
+        count++;
+      }
+      adminGrantActiveCount = count;
+    } else {
+      adminGrantError = sanitizeLiveError('Firestore (subscriptions)', adminGrantSubsResult.reason);
+    }
+
+    const proErrors = [stripeSubsError, adminGrantError].filter((e): e is string => Boolean(e));
+    const proTile: DashboardTileStatus<{
+      total: number;
+      stripe: number;
+      adminGrant: number;
+      trialing: number;
+      cancelAtPeriodEnd: number;
+      matchedCount: number;
+      unmatchedCount: number;
+    }> =
+      stripeActiveCount !== null && adminGrantActiveCount !== null
+        ? {
+            value: {
+              total: stripeActiveCount + adminGrantActiveCount,
+              stripe: stripeActiveCount,
+              adminGrant: adminGrantActiveCount,
+              trialing: stripeTrialingCount,
+              cancelAtPeriodEnd: stripeCancelAtPeriodEndCount,
+              matchedCount: stripeMatchedCount,
+              unmatchedCount: stripeUnmatchedCount,
+            },
+            source: 'Stripe Subscriptions + Firestore (subscriptions)',
+            ok: true,
+            error: null,
+          }
+        : {
+            value: null,
+            source: 'Stripe Subscriptions + Firestore (subscriptions)',
+            ok: false,
+            error: proErrors.join(' · ') || 'Brak danych PRO',
+          };
+
+    const mrrTile: DashboardTileStatus<{
+      mrrGbp: number;
+      currency: 'GBP';
+      activePaidCount: number;
+      trialingExcludedCount: number;
+      cancelAtPeriodEndCount: number;
+    }> =
+      stripeMrrGbp !== null && stripeActiveCount !== null
+        ? {
+            value: {
+              mrrGbp: stripeMrrGbp,
+              currency: 'GBP',
+              activePaidCount: stripeActiveCount,
+              trialingExcludedCount: stripeTrialingCount,
+              cancelAtPeriodEndCount: stripeCancelAtPeriodEndCount,
+            },
+            source: 'Stripe Subscriptions',
+            ok: true,
+            error: null,
+          }
+        : {
+            value: null,
+            source: 'Stripe Subscriptions',
+            ok: false,
+            error: stripeSubsError || 'Stripe niedostępny',
+          };
+
+    // -------------------------------------------------------------------------
+    // Tile 4b: Active Promo Code (Stripe Promotion Codes — active only)
+    // -------------------------------------------------------------------------
+    let activePromoTile: DashboardTileStatus<LivePromoSummary | null>;
+    if (stripePromosResult.status === 'fulfilled') {
+      const { codes, livemode } = stripePromosResult.value;
+      if (livemode !== null) {
+        stripeMode = livemode ? 'live' : 'test';
+      }
+      const preferredCode = serverMirror.activePromo?.code?.toUpperCase() || null;
+      const activePromoObj =
+        (preferredCode ? codes.find((c) => c.code.toUpperCase() === preferredCode) : null) ||
+        codes[0] ||
+        null;
+
+      activePromoTile = {
+        value: activePromoObj,
+        source: 'Stripe Promotion Codes',
+        ok: true,
+        error: null,
+      };
+    } else {
+      activePromoTile = {
+        value: null,
+        source: 'Stripe Promotion Codes',
+        ok: false,
+        error: !stripe ? 'Stripe niedostępny' : sanitizeLiveError('Stripe', stripePromosResult.reason),
+      };
+    }
+
+    // -------------------------------------------------------------------------
+    // Tile 6: Open Support Threads & Unread (Firestore support_threads + legacy)
+    // -------------------------------------------------------------------------
+    let supportTile: DashboardTileStatus<{
+      openSupportThreads: number;
+      unreadSupportThreads: number;
+    }>;
+
+    if (supportThreadsResult.status === 'fulfilled' || legacySupportResult.status === 'fulfilled') {
+      let openCount = 0;
+      let unreadCount = 0;
+      const seenLegacyIds = new Set<string>();
+
+      if (supportThreadsResult.status === 'fulfilled') {
+        for (const doc of supportThreadsResult.value) {
+          const id = String(doc.id || '');
+          if (id.startsWith('thread_legacy_')) {
+            seenLegacyIds.add(id.slice('thread_legacy_'.length));
+          }
+          if (doc.status === 'open') {
+            openCount++;
+          }
+          if (doc.unreadByAdmin === true) {
+            unreadCount++;
+          }
         }
       }
+
+      if (legacySupportResult.status === 'fulfilled') {
+        for (const m of legacySupportResult.value) {
+          const id = String(m.id || '');
+          if (id && seenLegacyIds.has(id)) continue;
+          const statusRaw = String(m.status || '');
+          const isClosed = statusRaw === 'answered' || statusRaw === 'closed' || statusRaw === 'resolved';
+          if (!isClosed) {
+            openCount++;
+          }
+          if (statusRaw === 'new') {
+            unreadCount++;
+          }
+        }
+      }
+
+      supportTile = {
+        value: {
+          openSupportThreads: openCount,
+          unreadSupportThreads: unreadCount,
+        },
+        source: 'Firestore (support_threads, support_messages)',
+        ok: true,
+        error: null,
+      };
+    } else {
+      supportTile = {
+        value: null,
+        source: 'Firestore (support_threads, support_messages)',
+        ok: false,
+        error: sanitizeLiveError('Firestore', supportThreadsResult.reason || legacySupportResult.reason),
+      };
+    }
+
+    // -------------------------------------------------------------------------
+    // Tile 7: Total File Storage (Firestore usage)
+    // -------------------------------------------------------------------------
+    let storageTile: DashboardTileStatus<{
+      totalBytesUsed: number;
+      limitBytesPerUser: number;
+    }>;
+
+    if (usageResult.status === 'fulfilled') {
+      let totalBytesUsed = 0;
+      for (const doc of usageResult.value) {
+        const bytes = Number(doc.bytesUsed);
+        if (Number.isFinite(bytes) && bytes > 0) {
+          totalBytesUsed += bytes;
+        }
+      }
+      storageTile = {
+        value: {
+          totalBytesUsed,
+          limitBytesPerUser: FIVE_GB_BYTES,
+        },
+        source: 'Firestore (usage)',
+        ok: true,
+        error: null,
+      };
+    } else {
+      storageTile = {
+        value: null,
+        source: 'Firestore (usage)',
+        ok: false,
+        error: sanitizeLiveError('Firestore', usageResult.reason),
+      };
     }
 
     return res.status(200).json({
-      totalUsers: users.length,
-      newToday,
-      newThisWeek,
-      activeToday,
-      proTotalCount: proStripeCount + proAdminGrantCount,
-      proStripeCount,
-      proAdminGrantCount,
-      mrrGbp: Number(mrrGbp.toFixed(2)),
-      openSupportThreads,
-      unreadSupportThreads,
-      totalBytesUsed,
+      stripeMode,
+      tiles: {
+        users: usersTile,
+        activity: activityTile,
+        pro: proTile,
+        mrr: mrrTile,
+        activePromo: activePromoTile,
+        pulls: pullsTile,
+        support: supportTile,
+        storage: storageTile,
+      },
+      // Top-level live fields (null when source unavailable — never default/demo values)
+      totalUsers: usersTile.ok && usersTile.value ? usersTile.value.totalUsers : null,
+      newToday: usersTile.ok && usersTile.value ? usersTile.value.newToday : null,
+      newThisWeek: usersTile.ok && usersTile.value ? usersTile.value.newThisWeek : null,
+      activeToday: activityTile.ok && activityTile.value ? activityTile.value.activeToday : null,
+      totalActionsToday: activityTile.ok && activityTile.value ? activityTile.value.totalActionsToday : null,
+      proTotalCount: proTile.ok && proTile.value ? proTile.value.total : null,
+      proStripeCount: stripeActiveCount,
+      proAdminGrantCount: adminGrantActiveCount,
+      proTrialingCount: stripeSubsResult.status === 'fulfilled' ? stripeTrialingCount : null,
+      proCancelAtPeriodEndCount: stripeSubsResult.status === 'fulfilled' ? stripeCancelAtPeriodEndCount : null,
+      mrrGbp: mrrTile.ok && mrrTile.value ? mrrTile.value.mrrGbp : null,
+      openSupportThreads: supportTile.ok && supportTile.value ? supportTile.value.openSupportThreads : null,
+      unreadSupportThreads: supportTile.ok && supportTile.value ? supportTile.value.unreadSupportThreads : null,
+      totalBytesUsed: storageTile.ok && storageTile.value ? storageTile.value.totalBytesUsed : null,
       totalLimitBytesPerUser: FIVE_GB_BYTES,
-      totalPullsToday,
-      totalActionsToday,
-      activePromo: serverMirror.activePromo,
+      totalPullsToday: pullsTile.ok && pullsTile.value ? pullsTile.value.totalPullsToday : null,
+      activePromo: activePromoTile.ok ? activePromoTile.value : null,
       updatedAt: now.toISOString(),
     });
   });
@@ -2950,96 +3738,168 @@ export function registerAdminBackend(app: Express, deps: AdminBackendDeps) {
     return res.status(200).json({ ok: true, subscription: revokedRecord });
   });
 
-  // 1.6 GET /api/admin/subscriptions — Read-only view of Stripe PRO + admin_grant subscriptions
+  // 1.6 GET /api/admin/subscriptions — Live read-only view of Stripe PRO + Firestore admin_grant subscriptions
   app.get('/api/admin/subscriptions', requireAdmin, async (req: Request, res: Response) => {
     const caller = (req as Request & { caller: VerifiedCaller }).caller;
-    await syncAllUsersFromAuthAndFirestore(caller.idToken);
-
     const statusFilter = typeof req.query.status === 'string' ? req.query.status : 'all';
     const sourceFilter = typeof req.query.source === 'string' ? req.query.source : 'all';
-
-    // Pull latest read-only subscription data from Stripe API if configured
     const stripe = deps.getStripe();
-    if (stripe) {
-      try {
-        const stripeList = await stripe.subscriptions.list({
-          status: 'all',
-          limit: 100,
-          expand: ['data.customer', 'data.discount.promotion_code'],
-        });
+    let stripeMode: StripeMode = stripe ? detectStripeModeFromKey() : 'unavailable';
 
-        for (const s of stripeList.data) {
-          const customerObj = typeof s.customer === 'object' && s.customer && !('deleted' in s.customer) ? s.customer : null;
-          const customerId = typeof s.customer === 'string' ? s.customer : s.customer?.id || null;
-          const uid = s.metadata?.firebaseUid || (customerObj?.metadata?.firebaseUid) || `stripe_${s.id}`;
-          const emailFromStripe = customerObj?.email || '';
+    type SubRow = {
+      uid: string;
+      email: string;
+      displayName: string;
+      status: string;
+      source: 'stripe' | 'admin_grant' | 'none';
+      active: boolean;
+      paidUntil: string | null;
+      cancelAtPeriodEnd: boolean;
+      grantedBy: string | null;
+      grantReason: string | null;
+      amountGbp: number;
+      promoCode: string | null;
+      stripeCustomerId: string | null;
+      stripeSubscriptionId: string | null;
+      stripeDashboardUrl: string | null;
+      updatedAt: string;
+    };
 
-          if (uid && !uid.startsWith('stripe_') && emailFromStripe && !serverMirror.users[uid]) {
-            upsertMirrorUser({
-              uid,
-              email: emailFromStripe,
-              displayName: customerObj?.name || emailFromStripe.split('@')[0],
+    const [authUsersRes, stripeSubsRes, fsSubsRes] = await Promise.allSettled([
+      (async () => {
+        const adminAuth = deps.getAdminAuth();
+        const byUid = new Map<string, { email: string; displayName: string; emailVerified: boolean }>();
+        const byVerifiedEmail = new Map<string, string>();
+        let pageToken: string | undefined = undefined;
+        do {
+          const listRes = await adminAuth.listUsers(1000, pageToken);
+          for (const u of listRes.users) {
+            const email = (u.email || '').trim().toLowerCase();
+            byUid.set(u.uid, {
+              email: u.email || '',
+              displayName: u.displayName || (u.email ? u.email.split('@')[0] : 'Użytkownik'),
+              emailVerified: Boolean(u.emailVerified),
             });
+            if (u.emailVerified && email) {
+              byVerifiedEmail.set(email, u.uid);
+            }
           }
+          pageToken = listRes.pageToken;
+        } while (pageToken);
+        return { byUid, byVerifiedEmail };
+      })(),
+      (async () => {
+        if (!stripe) return [] as Stripe.Subscription[];
+        return fetchAllStripeSubscriptionsByStatus(stripe, 'all');
+      })(),
+      queryFirestoreCollectionLive('subscriptions', caller.idToken),
+    ]);
 
-          const existing = serverMirror.subscriptions[uid];
-          // Don't overwrite an active admin_grant if the Stripe sub is canceled/incomplete
-          if (existing?.source === 'admin_grant' && existing.status === 'active' && s.status !== 'active') {
-            continue;
+    const authByUid = authUsersRes.status === 'fulfilled' ? authUsersRes.value.byUid : new Map();
+    const authByVerifiedEmail = authUsersRes.status === 'fulfilled' ? authUsersRes.value.byVerifiedEmail : new Map();
+
+    const rows: SubRow[] = [];
+    let activeStripeCount = 0;
+    let activeAdminGrantCount = 0;
+    let mrrGbp = 0;
+
+    if (stripe && stripeSubsRes.status === 'fulfilled') {
+      const couponCache = new Map<string, Stripe.Coupon | null>();
+      const stripeSubs = stripeSubsRes.value;
+      if (stripeSubs[0] && typeof stripeSubs[0].livemode === 'boolean') {
+        stripeMode = stripeSubs[0].livemode ? 'live' : 'test';
+      }
+
+      for (const s of stripeSubs) {
+        const customerObj =
+          typeof s.customer === 'object' && s.customer && !('deleted' in s.customer) ? s.customer : null;
+        const customerId = typeof s.customer === 'string' ? s.customer : s.customer?.id || null;
+        const emailFromStripe = (customerObj?.email || '').trim();
+        const matchedUid =
+          s.metadata?.firebaseUid ||
+          s.metadata?.uid ||
+          customerObj?.metadata?.firebaseUid ||
+          customerObj?.metadata?.uid ||
+          (emailFromStripe ? authByVerifiedEmail.get(emailFromStripe.toLowerCase()) : undefined) ||
+          `stripe_${s.id}`;
+
+        const authUser = authByUid.get(matchedUid);
+        const pricing = await computeSubscriptionMonthlyGbp(stripe, s, couponCache);
+        const periodEndSec = (s as unknown as { current_period_end?: number }).current_period_end;
+        const isActive = s.status === 'active';
+
+        if (isActive) {
+          activeStripeCount++;
+          if (pricing.isGbp) {
+            mrrGbp += pricing.monthlyGbp;
           }
-
-          const unitAmount = s.items?.data?.[0]?.price?.unit_amount ?? 999;
-          let amountGbp = unitAmount / 100;
-          if (s.discount?.coupon?.percent_off) {
-            amountGbp = Number((amountGbp * (1 - s.discount.coupon.percent_off / 100)).toFixed(2));
-          }
-
-          const promoObj = s.discount?.promotion_code;
-          const promoCode =
-            typeof promoObj === 'object' && promoObj && 'code' in promoObj
-              ? String(promoObj.code)
-              : existing?.promoCode || null;
-
-          const periodEndSec = (s as unknown as { current_period_end?: number }).current_period_end;
-          serverMirror.subscriptions[uid] = {
-            uid,
-            status: s.status,
-            source: 'stripe',
-            stripeCustomerId: customerId,
-            stripeSubscriptionId: s.id,
-            paidUntil: typeof periodEndSec === 'number' ? new Date(periodEndSec * 1000).toISOString() : existing?.paidUntil || null,
-            cancelAtPeriodEnd: Boolean(s.cancel_at_period_end),
-            grantedBy: null,
-            grantedAt: null,
-            grantReason: null,
-            promoCode,
-            amountGbp,
-            updatedAt: new Date().toISOString(),
-          };
         }
-        scheduleSaveMirror();
-      } catch {
-        // Ignore read error
+
+        const dashboardBase = s.livemode
+          ? 'https://dashboard.stripe.com'
+          : 'https://dashboard.stripe.com/test';
+
+        rows.push({
+          uid: matchedUid,
+          email: authUser?.email || emailFromStripe || matchedUid,
+          displayName:
+            authUser?.displayName ||
+            customerObj?.name ||
+            (emailFromStripe ? emailFromStripe.split('@')[0] : 'Klient Stripe'),
+          status: s.status,
+          source: 'stripe',
+          active: isActive || s.status === 'trialing',
+          paidUntil: typeof periodEndSec === 'number' ? new Date(periodEndSec * 1000).toISOString() : null,
+          cancelAtPeriodEnd: Boolean(s.cancel_at_period_end),
+          grantedBy: null,
+          grantReason: null,
+          amountGbp: pricing.monthlyGbp,
+          promoCode: null,
+          stripeCustomerId: customerId,
+          stripeSubscriptionId: s.id,
+          stripeDashboardUrl: `${dashboardBase}/subscriptions/${encodeURIComponent(s.id)}`,
+          updatedAt: new Date((s.created || Math.floor(Date.now() / 1000)) * 1000).toISOString(),
+        });
       }
     }
 
-    const rows = Object.values(serverMirror.subscriptions)
-      .filter((s) => s.status !== 'none')
-      .map((s) => {
-        const user = serverMirror.users[s.uid];
-        const stripeDashboardUrl = s.stripeSubscriptionId
-          ? `https://dashboard.stripe.com/subscriptions/${encodeURIComponent(s.stripeSubscriptionId)}`
-          : s.stripeCustomerId
-          ? `https://dashboard.stripe.com/customers/${encodeURIComponent(s.stripeCustomerId)}`
-          : null;
+    if (fsSubsRes.status === 'fulfilled') {
+      const nowMs = Date.now();
+      for (const d of fsSubsRes.value) {
+        if (d.source !== 'admin_grant') continue;
+        const uid = String(d.id || d.uid || '');
+        if (!uid) continue;
+        const status = String(d.status || 'none');
+        if (status === 'none') continue;
+        const paidUntil = typeof d.paidUntil === 'string' && d.paidUntil.trim() ? d.paidUntil : null;
+        const isExpired = paidUntil ? Date.parse(paidUntil) <= nowMs : false;
+        const isActive = (status === 'active' || status === 'trialing') && !isExpired;
+        if (isActive) {
+          activeAdminGrantCount++;
+        }
+        const authUser = authByUid.get(uid);
+        rows.push({
+          uid,
+          email: authUser?.email || uid,
+          displayName: authUser?.displayName || 'Użytkownik',
+          status: isActive ? 'active' : status,
+          source: 'admin_grant',
+          active: isActive,
+          paidUntil,
+          cancelAtPeriodEnd: false,
+          grantedBy: typeof d.grantedBy === 'string' ? d.grantedBy : null,
+          grantReason: typeof d.grantReason === 'string' ? d.grantReason : null,
+          amountGbp: 0,
+          promoCode: null,
+          stripeCustomerId: null,
+          stripeSubscriptionId: null,
+          stripeDashboardUrl: null,
+          updatedAt: typeof d.updatedAt === 'string' ? d.updatedAt : new Date().toISOString(),
+        });
+      }
+    }
 
-        return {
-          ...s,
-          email: user?.email || s.uid,
-          displayName: user?.displayName || 'Użytkownik',
-          stripeDashboardUrl,
-        };
-      })
+    const filteredRows = rows
       .filter((row) => {
         if (statusFilter !== 'all' && row.status !== statusFilter) return false;
         if (sourceFilter !== 'all' && row.source !== sourceFilter) return false;
@@ -3047,7 +3907,16 @@ export function registerAdminBackend(app: Express, deps: AdminBackendDeps) {
       })
       .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
 
-    return res.status(200).json({ subscriptions: rows });
+    return res.status(200).json({
+      subscriptions: filteredRows,
+      summary: {
+        activeStripeCount,
+        activeAdminGrantCount,
+        mrrGbp: Number(mrrGbp.toFixed(2)),
+        totalCount: filteredRows.length,
+      },
+      stripeMode,
+    });
   });
 
   // 1.7 Admin Support Threads Routes
@@ -3261,77 +4130,63 @@ export function registerAdminBackend(app: Express, deps: AdminBackendDeps) {
     return res.status(200).json({ ok: true });
   });
 
-  // 1.9 Admin Promo Codes Routes (Stripe promotion codes + active code in config/promo)
+  // 1.9 Admin Promo Codes Routes (live Stripe promotion codes only — no hard-coded START50 injection)
   app.get('/api/admin/promo-codes', requireAdmin, async (_req: Request, res: Response) => {
     const stripe = deps.getStripe();
-    const promoCodes: {
-      id: string;
-      code: string;
-      couponId: string;
-      percentOff: number | null;
-      amountOffGbp: number | null;
-      duration: string;
-      durationInMonths: number | null;
-      timesRedeemed: number;
-      maxRedemptions: number | null;
-      active: boolean;
-      expiresAt: string | null;
-      createdAt: string;
-      isDisplayedInApp: boolean;
-    }[] = [];
+    let stripeMode: StripeMode = stripe ? detectStripeModeFromKey() : 'unavailable';
 
-    if (stripe) {
-      try {
-        const list = await stripe.promotionCodes.list({
-          limit: 100,
-          expand: ['data.coupon'],
-        });
-        for (const pc of list.data) {
-          const coupon = pc.coupon;
-          promoCodes.push({
-            id: pc.id,
-            code: pc.code,
-            couponId: coupon?.id || '',
-            percentOff: coupon?.percent_off ?? null,
-            amountOffGbp: coupon?.amount_off ? coupon.amount_off / 100 : null,
-            duration: coupon?.duration || 'once',
-            durationInMonths: coupon?.duration_in_months ?? null,
-            timesRedeemed: pc.times_redeemed || 0,
-            maxRedemptions: pc.max_redemptions ?? null,
-            active: pc.active,
-            expiresAt: pc.expires_at ? new Date(pc.expires_at * 1000).toISOString() : null,
-            createdAt: new Date(pc.created * 1000).toISOString(),
-            isDisplayedInApp: pc.code.toUpperCase() === serverMirror.activePromo.code.toUpperCase(),
-          });
-        }
-      } catch {
-        // Fallback below if Stripe list fails
-      }
-    }
-
-    // Ensure START50 is always present in the list
-    if (!promoCodes.some((p) => p.code.toUpperCase() === 'START50')) {
-      promoCodes.unshift({
-        id: 'promo_start50_live',
-        code: 'START50',
-        couponId: 'coupon_start50',
-        percentOff: 50,
-        amountOffGbp: null,
-        duration: 'once',
-        durationInMonths: 1,
-        timesRedeemed: 0,
-        maxRedemptions: null,
-        active: true,
-        expiresAt: null,
-        createdAt: new Date().toISOString(),
-        isDisplayedInApp: serverMirror.activePromo.code.toUpperCase() === 'START50',
+    if (!stripe) {
+      return res.status(200).json({
+        promoCodes: [],
+        activePromo: null,
+        stripeAvailable: false,
+        stripeMode: 'unavailable',
+        error: 'Stripe niedostępny',
       });
     }
 
-    return res.status(200).json({
-      promoCodes,
-      activePromo: serverMirror.activePromo,
-    });
+    try {
+      const { codes, livemode } = await fetchAllStripePromotionCodes(stripe, false);
+      if (livemode !== null) {
+        stripeMode = livemode ? 'live' : 'test';
+      }
+      const activeCodes = codes.filter((c) => c.active);
+      const preferredCode = serverMirror.activePromo?.code?.toUpperCase() || null;
+      const activePromo =
+        (preferredCode ? activeCodes.find((c) => c.code.toUpperCase() === preferredCode) : null) ||
+        activeCodes[0] ||
+        null;
+
+      const promoCodes = codes.map((c) => ({
+        id: c.stripePromotionCodeId || c.code,
+        code: c.code,
+        couponId: c.couponId || '',
+        percentOff: c.percentOff,
+        amountOffGbp: c.amountOffGbp,
+        duration: c.duration || 'once',
+        durationInMonths: c.durationInMonths,
+        timesRedeemed: c.timesRedeemed,
+        maxRedemptions: c.maxRedemptions,
+        active: c.active,
+        expiresAt: c.expiresAt,
+        isDisplayedInApp: activePromo ? c.code.toUpperCase() === activePromo.code.toUpperCase() : false,
+      }));
+
+      return res.status(200).json({
+        promoCodes,
+        activePromo,
+        stripeAvailable: true,
+        stripeMode,
+      });
+    } catch (err) {
+      return res.status(200).json({
+        promoCodes: [],
+        activePromo: null,
+        stripeAvailable: false,
+        stripeMode,
+        error: sanitizeLiveError('Stripe', err),
+      });
+    }
   });
 
   app.post('/api/admin/promo-codes/:id/deactivate', requireAdmin, async (req: Request, res: Response) => {
@@ -3342,15 +4197,9 @@ export function registerAdminBackend(app: Express, deps: AdminBackendDeps) {
       return res.status(503).json({ error: 'Stripe nie jest skonfigurowany.' });
     }
 
-    // 1.0 Hard constraint: do not break START50 unless explicitly managing another code
     try {
-      const existing = await stripe.promotionCodes.retrieve(promoId);
-      if (existing.code.toUpperCase() === 'START50') {
-        return res.status(400).json({
-          error: 'Kod START50 jest chronionym kodem produkcyjnym (Zasada 1.0) i nie może zostać wyłączony.',
-        });
-      }
       const updated = await stripe.promotionCodes.update(promoId, { active: false });
+      publicActivePromoCache = null;
       await logAdminAudit({
         who: caller.email,
         whoUid: caller.uid,
@@ -3368,23 +4217,30 @@ export function registerAdminBackend(app: Express, deps: AdminBackendDeps) {
 
   app.post('/api/admin/promo-codes/active', requireAdmin, async (req: Request, res: Response) => {
     const caller = (req as Request & { caller: VerifiedCaller }).caller;
-    const codeRaw = typeof req.body?.code === 'string' ? req.body.code.trim().toUpperCase() : 'START50';
-    const discountPercent = typeof req.body?.discountPercent === 'number' ? req.body.discountPercent : 50;
-    const basePriceNum = 9.99;
-    const firstMonthPrice = Number((basePriceNum * (1 - discountPercent / 100)).toFixed(2)).toFixed(2);
+    const codeRaw = typeof req.body?.code === 'string' ? req.body.code.trim().toUpperCase() : '';
+    if (!codeRaw) {
+      return res.status(400).json({ error: 'Podaj kod promocyjny.' });
+    }
+    const discountPercent = typeof req.body?.discountPercent === 'number' ? req.body.discountPercent : 0;
+    const basePriceNum = typeof req.body?.basePrice === 'number' && req.body.basePrice > 0 ? req.body.basePrice : 0;
+    const firstMonthPrice =
+      basePriceNum > 0
+        ? Number((basePriceNum * (1 - discountPercent / 100)).toFixed(2)).toFixed(2)
+        : '';
 
     const nowIso = new Date().toISOString();
     serverMirror.activePromo = {
-      code: codeRaw || 'START50',
+      code: codeRaw,
       stripePromotionCodeId: typeof req.body?.stripePromotionCodeId === 'string' ? req.body.stripePromotionCodeId : null,
       discountPercent,
       firstMonthPrice,
-      basePrice: '9.99',
+      basePrice: basePriceNum > 0 ? basePriceNum.toFixed(2) : '',
       currency: 'GBP',
       active: true,
       updatedAt: nowIso,
       updatedBy: caller.email,
     };
+    publicActivePromoCache = null;
     scheduleSaveMirror(true);
 
     try {

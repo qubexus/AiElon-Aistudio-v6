@@ -1,5 +1,6 @@
 import { Locale } from "../types";
 import { auth } from "../firebase";
+import { getAuthBearerHeaders } from "./paymentService";
 
 export interface HelpChatHistoryTurn {
   role: "user" | "model";
@@ -21,11 +22,23 @@ export class HelpChatRateLimitError extends Error {
   }
 }
 
+export class HelpChatAuthError extends Error {
+  constructor(message?: string) {
+    super(message || "Please sign in to use Help chat.");
+    this.name = "HelpChatAuthError";
+  }
+}
+
 export async function askAppHelpChat(params: {
   message: string;
   locale: Locale;
   history?: HelpChatHistoryTurn[];
 }): Promise<HelpChatResponse> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new HelpChatAuthError("Sign-in required.");
+  }
+
   const trimmedMsg = params.message.trim().slice(0, 500);
   const safeLocale: "en" | "pl" | "ro" =
     params.locale === "pl" || params.locale === "ro" ? params.locale : "en";
@@ -37,31 +50,26 @@ export async function askAppHelpChat(params: {
     }))
     .filter((turn) => turn.text.length > 0);
 
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-  };
-
+  let authHeaders: Record<string, string>;
   try {
-    const currentUser = auth.currentUser;
-    if (currentUser) {
-      const token = await currentUser.getIdToken();
-      if (token) {
-        headers.Authorization = `Bearer ${token}`;
-      }
-    }
-  } catch {
-    // Proceed as guest if token unavailable
+    authHeaders = await getAuthBearerHeaders();
+  } catch (err) {
+    throw new HelpChatAuthError("Sign-in required.");
   }
 
   const res = await fetch("/api/help/chat", {
     method: "POST",
-    headers,
+    headers: authHeaders,
     body: JSON.stringify({
       message: trimmedMsg,
       locale: safeLocale,
       history: safeHistory,
     }),
   });
+
+  if (res.status === 401) {
+    throw new HelpChatAuthError("Authentication required.");
+  }
 
   if (res.status === 429) {
     let retrySec = 10;

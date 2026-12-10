@@ -145,8 +145,7 @@ service cloud.firestore {
         isValidId(data.userId) &&
         data.userId == profileId &&
         data.userId == request.auth.uid &&
-        data.updatedAt is string &&
-        data.updatedAt.size() <= 40 &&
+        ((data.updatedAt is string && data.updatedAt.size() <= 40) || data.updatedAt is timestamp) &&
         (!('fullName' in data) || (data.fullName is string && data.fullName.size() <= 160)) &&
         (!('email' in data) || (data.email is string && data.email.size() <= 254)) &&
         (!('phone' in data) || (data.phone is string && data.phone.size() <= 60)) &&
@@ -203,8 +202,8 @@ service cloud.firestore {
       data.employer is string && data.employer.size() <= 200 &&
       data.status is string && data.status in ['open', 'resolved'] &&
       data.priority is string && data.priority in ['low', 'medium', 'high'] &&
-      data.createdAt is string && data.createdAt.size() <= 40 &&
-      data.updatedAt is string && data.updatedAt.size() <= 40 &&
+      ((data.createdAt is string && data.createdAt.size() <= 40) || data.createdAt is timestamp) &&
+      ((data.updatedAt is string && data.updatedAt.size() <= 40) || data.updatedAt is timestamp) &&
       (!('deadlineDate' in data) || (data.deadlineDate is string && data.deadlineDate.size() <= 40)) &&
       (!('deadlineLabel' in data) || (data.deadlineLabel is string && data.deadlineLabel.size() <= 160)) &&
       data.notes is list && data.notes.size() <= 100 && (data.notes.size() == 0 || data.notes[0] is map) &&

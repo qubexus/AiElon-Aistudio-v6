@@ -738,6 +738,8 @@ export const en: Record<string, string> = {
     "Too many questions in a short time. Please wait a moment and try again.",
   helpChatGeneralError:
     "Could not load the answer right now. Please try again or email contact@askelon.uk.",
+  helpChatSignInRequired:
+    "Please sign in to use the Help chat assistant.",
   helpChatContactAdminToggleBtn: "Message administrator",
   helpChatContactAdminTitle: "Message to administrator",
   helpChatContactAdminGuestNotice:
@@ -781,6 +783,22 @@ export const en: Record<string, string> = {
   termsTestVersionPrefix: "Important:",
   termsTestVersionBody:
     "Ask Elon is currently in a test version. You use the app at your own risk. Answers and documents are for information only and do not replace legal advice.",
+  proRecommendedBadge: "Recommended",
+  proSecurePayment: "Secure payment by Stripe",
+  proCancelAnytime: "Cancel anytime",
+  proFaqTitle: "Frequently Asked Questions",
+  proFaq1Q: "How does billing work?",
+  proFaq1A:
+    "Renews automatically every month until you cancel. You can manage or cancel your subscription anytime in Settings or the Stripe Billing Portal.",
+  proFaq2Q: "What is included in Ask Elon PRO?",
+  proFaq2A:
+    "Unlimited UK employment law AI guidance, formal English HR letters, payslip audits, and priority support.",
+  proFaq3Q: "Are payments secure?",
+  proFaq3A:
+    "Yes, payments are processed securely via Stripe Payment Element. Card data never touches Ask Elon.",
+  proFaqSearchPlaceholder: "Filter FAQ…",
+  proFaqNoResults: "No matching questions found.",
+  proFaqClearSearchAria: "Clear FAQ filter",
 };
 
 

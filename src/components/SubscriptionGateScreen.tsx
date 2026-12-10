@@ -15,6 +15,9 @@ import {
   Sun,
   Tag,
   X,
+  ChevronDown,
+  HelpCircle,
+  ShieldCheck,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useApp } from "../context/AppContext";
@@ -229,7 +232,6 @@ const EmbeddedPaymentForm: React.FC<EmbeddedPaymentFormProps> = ({
   const [elementReady, setElementReady] = useState(false);
   const [isConfirming, setIsConfirming] = useState(false);
 
-  // Dynamically update Stripe Payment Element theme whenever light/dark mode switches
   useEffect(() => {
     if (elements) {
       elements.update({ appearance });
@@ -295,7 +297,7 @@ const EmbeddedPaymentForm: React.FC<EmbeddedPaymentFormProps> = ({
       <button
         type="submit"
         disabled={!stripe || !elements || !elementReady || isConfirming || disabledExternal}
-        className="w-full min-h-[48px] py-3 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D9488] dark:bg-[#2DD4BF] dark:hover:bg-[#14B8A6] disabled:opacity-60 text-white dark:text-[#141B23] text-sm font-extrabold flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
+        className="w-full min-h-[48px] py-3 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D9488] dark:bg-[#2DD4BF] dark:hover:bg-[#14B8A6] disabled:opacity-60 text-white dark:text-[#141B23] text-base font-semibold flex items-center justify-center gap-2.5 transition-colors cursor-pointer focus:ring-2 focus:ring-[#0F766E]"
       >
         {isConfirming ? (
           <>
@@ -319,7 +321,7 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
   onOpenEnglishTerms,
 }) => {
   const { firebaseUser, signOutGoogle } = useAuth();
-  const { locale, setLocale, themeMode, toggleThemeMode, logoutAndClearDevice } = useApp();
+  const { locale, setLocale, themeMode, toggleThemeMode, logoutAndClearDevice, t } = useApp();
   const {
     subscriptionActive,
     subscriptionError,
@@ -332,8 +334,8 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
 
   const [logoLoadFailed, setLogoLoadFailed] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
+  const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(null);
 
-  // Payment verification / 3DS return polling state
   const [paymentReturnState, setPaymentReturnState] = useState<
     "idle" | "checking" | "timed_out" | "cancelled"
   >(() => {
@@ -363,19 +365,16 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
 
   const [pollElapsedSec, setPollElapsedSec] = useState(0);
 
-  // Stripe Payment Element state
   const [stripePromise, setStripePromise] = useState<Promise<StripeJs | null> | null>(null);
   const [appUrl, setAppUrl] = useState<string>("");
   const [configError, setConfigError] = useState<string | null>(null);
   const [isLoadingStripe, setIsLoadingStripe] = useState<boolean>(true);
 
-  // Subscription clientSecret & amount state
   const [clientSecret, setClientSecret] = useState<string | null>(null);
   const [amountDue, setAmountDue] = useState<number>(9.99);
   const [isLoadingIntent, setIsLoadingIntent] = useState<boolean>(false);
   const [paymentError, setPaymentError] = useState<string | null>(null);
 
-  // Promo code state (plain app text input — zero card inputs!)
   const [promoInput, setPromoInput] = useState<string>("");
   const [appliedPromoCode, setAppliedPromoCode] = useState<string | null>(null);
   const [appliedPromoAmount, setAppliedPromoAmount] = useState<number | null>(null);
@@ -384,17 +383,14 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
 
   const intentRequestCounterRef = useRef<number>(0);
 
-  // Build Stripe Appearance dynamically from exact Ask Elon theme tokens
   const stripeAppearance = useMemo(() => buildStripeAppearance(themeMode), [themeMode]);
 
-  // Clean cancelled query param from URL once captured
   useEffect(() => {
     if (paymentReturnState === "cancelled") {
       clearPaymentQueryParams();
     }
   }, [paymentReturnState]);
 
-  // Poll GET /api/payments/status every 2s (max 30s) after confirmation or 3DS redirect return
   useEffect(() => {
     if (paymentReturnState !== "checking") return;
     if (subscriptionActive) {
@@ -439,7 +435,6 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
     };
   }, [paymentReturnState, subscriptionActive, refreshSubscriptionStatus]);
 
-  // Initialize subscription PaymentIntent (called on mount and whenever promo code is applied/cleared)
   const initializeSubscriptionIntent = useCallback(
     async (promoCode?: string | null) => {
       const reqId = ++intentRequestCounterRef.current;
@@ -469,7 +464,6 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
     [refreshSubscriptionStatus]
   );
 
-  // KROK 1 + 3: Load Stripe publishable key from GET /api/payments/config and initialize Payment Element
   useEffect(() => {
     if (paymentReturnState === "checking") return;
     let cancelled = false;
@@ -505,7 +499,7 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [firebaseUser?.uid, initializeSubscriptionIntent, paymentReturnState]);
+  }, [firebaseUser?.uid, initializeSubscriptionIntent, paymentReturnState, activeLocale]);
 
   const handleApplyPromo = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -599,166 +593,84 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
   const formattedDueNow = formatGbpAmount(amountDue, activeLocale);
 
   const copy = {
-    en: {
-      eyebrow: "Ask Elon PRO · UK Employment Rights Workspace",
-      heroTitle: "Activate Ask Elon PRO to unlock your full UK workplace toolkit.",
-      heroSubtitle:
-        "Complete your subscription securely inside Ask Elon — no redirects, instant access to AI guidance and formal English HR letters.",
-      highlights: [
-        {
-          title: "01. Unlimited UK employment law chat",
-          desc: "Ask Elon in English, Polish, or Romanian with exact ACAS, ERA 1996, and WTR 1998 references.",
-        },
-        {
-          title: "02. Ready-to-send formal English HR letters",
-          desc: "Generate Formal Grievances, unpaid wage claims, SSP1 notices, SAR requests, and settlement offers.",
-        },
-        {
-          title: "03. Payslip audits & full cancel control",
-          desc: "Audit workplace documents anytime and cancel or manage your plan in one click from Settings.",
-        },
-      ],
-      signedInAs: "Signed in as",
-      cardTitle: "Choose a plan",
-      planName: "Ask Elon PRO",
-      pricePerMonth: "9.99 GBP / month",
-      launchNote:
-        "Launch offer: 5 GBP off your first month for the first 50 customers (code START50)",
-      dueTodayLabel: "Due today",
-      promoLabel: "Promo code",
-      promoPlaceholder: "e.g. START50",
-      applyBtn: "Apply",
-      removePromoAria: "Remove promo code",
-      promoApplied: (amt: string) => `First month ${amt}`,
-      payBtn: "Pay",
-      payLoading: "Processing payment…",
-      loadingForm: "Preparing secure Stripe payment form…",
-      renewalNote: "Renews automatically every month until you cancel",
-      termsPrefix: "By subscribing you agree to the ",
-      termsLink: "Terms & Conditions (English version applies)",
-      signOutBtn: "Sign out",
-      securityFooter: "Secured by Stripe Payment Element · Card data never touches Ask Elon",
-      checkingTitle: "Checking payment…",
-      checkingDesc:
-        "Confirming your Ask Elon PRO subscription with Stripe. You will enter the app automatically in a moment.",
-      timedOutTitle: "Payment confirmation is taking longer than expected",
-      timedOutDesc:
-        "If your card was charged, tap Check again below. Otherwise you can return to the payment form.",
-      checkAgainBtn: "Check again",
-      backToPlanBtn: "Back to plan",
-      cancelledBanner:
-        "Payment was not completed. Your card was not charged — you can try again below.",
-      retryInitBtn: "Retry loading form",
-    },
-    pl: {
-      eyebrow: "Ask Elon PRO · Asystent Prawa Pracy w UK",
-      heroTitle: "Aktywuj Ask Elon PRO i odblokuj pełne wsparcie prawa pracy w UK.",
-      heroSubtitle:
-        "Opłać subskrypcję bezpiecznie bezpośrednio w aplikacji — bez przekierowań, z natychmiastowym dostępem do czatu AI i gotowych pism do HR.",
-      highlights: [
-        {
-          title: "01. Nielimitowany czat prawa pracy UK",
-          desc: "Rozmawiaj po polsku, angielsku lub rumuńsku z konkretnymi paragrafami ACAS, ERA 1996 i WTR 1998.",
-        },
-        {
-          title: "02. Gotowe oficjalne pisma po angielsku",
-          desc: "Generuj Formal Grievance, wezwania o zaległe wynagrodzenie, wnioski SSP1, SAR i propozycje ugody.",
-        },
-        {
-          title: "03. Audyt payslipów i pełna kontrola planu",
-          desc: "Analizuj dokumenty z pracy i anuluj lub zarządzaj subskrypcją jednym kliknięciem w Ustawieniach.",
-        },
-      ],
-      signedInAs: "Zalogowano jako",
-      cardTitle: "Wybierz plan",
-      planName: "Ask Elon PRO",
-      pricePerMonth: "9,99 GBP / miesiąc",
-      launchNote:
-        "Oferta startowa: 5 GBP zniżki na pierwszy miesiąc dla pierwszych 50 klientów (kod START50)",
-      dueTodayLabel: "Do zapłaty dziś",
-      promoLabel: "Kod promocyjny",
-      promoPlaceholder: "np. START50",
-      applyBtn: "Zastosuj",
-      removePromoAria: "Usuń kod promocyjny",
-      promoApplied: (amt: string) => `Pierwszy miesiąc ${amt}`,
-      payBtn: "Zapłać",
-      payLoading: "Przetwarzamy płatność…",
-      loadingForm: "Ładowanie bezpiecznego formularza Stripe…",
-      renewalNote: "Odnawia się automatycznie co miesiąc do momentu anulowania",
-      termsPrefix: "Kontynuując, akceptujesz ",
-      termsLink: "Regulamin (obowiązuje wyłącznie wersja angielska)",
-      signOutBtn: "Wyloguj",
-      securityFooter: "Płatność przez Stripe Payment Element · Dane karty trafiają wyłącznie do Stripe",
-      checkingTitle: "Sprawdzamy płatność…",
-      checkingDesc:
-        "Potwierdzamy Twoją subskrypcję Ask Elon PRO w Stripe. Za chwilę automatycznie wejdziesz do aplikacji.",
-      timedOutTitle: "Potwierdzenie płatności trwa dłużej niż zwykle",
-      timedOutDesc:
-        "Jeśli płatność przeszła pomyślnie, kliknij Sprawdź ponownie. W przeciwnym razie wróć do formularza.",
-      checkAgainBtn: "Sprawdź ponownie",
-      backToPlanBtn: "Wróć do planu",
-      cancelledBanner:
-        "Płatność nie została dokończona. Karta nie została obciążona — możesz spróbować ponownie poniżej.",
-      retryInitBtn: "Spróbuj ponownie",
-    },
-    ro: {
-      eyebrow: "Ask Elon PRO · Asistent Dreptul Muncii UK",
-      heroTitle: "Activează Ask Elon PRO pentru acces complet la drepturile tale în UK.",
-      heroSubtitle:
-        "Finalizează abonamentul în siguranță direct în aplicație — fără redirecționări, cu acces instant la chat AI și scrisori oficiale HR.",
-      highlights: [
-        {
-          title: "01. Chat AI nelimitat pentru munca în UK",
-          desc: "Primești ghidare în română, engleză sau polonă cu referințe exacte ACAS, ERA 1996 și WTR 1998.",
-        },
-        {
-          title: "02. Scrisori oficiale în engleză către HR",
-          desc: "Redactează Formal Grievance, cereri salariale, formulare SSP1, solicitări SAR și oferte de acord.",
-        },
-        {
-          title: "03. Audit payslip și control total al abonamentului",
-          desc: "Analizează documentele de muncă și anulează sau gestionează abonamentul oricând din Setări.",
-        },
-      ],
-      signedInAs: "Conectat ca",
-      cardTitle: "Alege planul",
-      planName: "Ask Elon PRO",
-      pricePerMonth: "9,99 GBP / lună",
-      launchNote:
-        "Ofertă de lansare: 5 GBP reducere la prima lună pentru primii 50 de clienți (cod START50)",
-      dueTodayLabel: "De plată azi",
-      promoLabel: "Cod promoțional",
-      promoPlaceholder: "ex. START50",
-      applyBtn: "Aplică",
-      removePromoAria: "Elimină codul promoțional",
-      promoApplied: (amt: string) => `Prima lună ${amt}`,
-      payBtn: "Plătește",
-      payLoading: "Procesăm plata…",
-      loadingForm: "Se încarcă formularul securizat Stripe…",
-      renewalNote: "Se reînnoiește automat în fiecare lună până la anulare",
-      termsPrefix: "Prin abonare accepți ",
-      termsLink: "Termenii și condițiile (se aplică doar versiunea în engleză)",
-      signOutBtn: "Deconectare",
-      securityFooter: "Securizat prin Stripe Payment Element · Datele cardului merg exclusiv la Stripe",
-      checkingTitle: "Verificăm plata…",
-      checkingDesc:
-        "Confirmăm abonamentul tău Ask Elon PRO cu Stripe. Vei intra automat în aplicație în câteva secunde.",
-      timedOutTitle: "Confirmarea plății durează mai mult decât de obicei",
-      timedOutDesc:
-        "Dacă plata a fost finalizată, apasă Verifică din nou. Altfel poți reveni la formularul de plată.",
-      checkAgainBtn: "Verifică din nou",
-      backToPlanBtn: "Înapoi la plan",
-      cancelledBanner:
-        "Plata nu a fost finalizată. Cardul nu a fost taxat — poți încerca din nou mai jos.",
-      retryInitBtn: "Reîncarcă formularul",
-    },
-  }[activeLocale];
+    eyebrow: "Ask Elon PRO · UK Employment Rights Workspace",
+    heroTitle: "Activate Ask Elon PRO to unlock your full UK workplace toolkit.",
+    heroSubtitle:
+      "Complete your subscription securely inside Ask Elon — no redirects, instant access to AI guidance and formal English HR letters.",
+    highlights: [
+      {
+        title: "01. Unlimited UK employment law chat",
+        desc: "Ask Elon in English, Polish, or Romanian with exact ACAS, ERA 1996, and WTR 1998 references.",
+      },
+      {
+        title: "02. Ready-to-send formal English HR letters",
+        desc: "Generate Formal Grievances, unpaid wage claims, SSP1 notices, SAR requests, and settlement offers.",
+      },
+      {
+        title: "03. Payslip audits & full cancel control",
+        desc: "Audit workplace documents anytime and cancel or manage your plan in one click from Settings.",
+      },
+    ],
+    signedInAs: "Signed in as",
+    cardTitle: "Choose a plan",
+    planName: "Ask Elon PRO",
+    pricePerMonth: "9.99 GBP / month",
+    launchNote:
+      "Launch offer: 5 GBP off your first month for the first 50 customers (code START50)",
+    dueTodayLabel: "Due today",
+    promoLabel: "Promo code",
+    promoPlaceholder: "e.g. START50",
+    applyBtn: "Apply",
+    removePromoAria: "Remove promo code",
+    promoApplied: (amt: string) => `First month ${amt}`,
+    payBtn: "Pay",
+    payLoading: "Processing payment…",
+    loadingForm: "Preparing secure Stripe payment form…",
+    renewalNote: "Renews automatically every month until you cancel",
+    termsPrefix: "By subscribing you agree to the ",
+    termsLink: "Terms & Conditions (English version applies)",
+    signOutBtn: "Sign out",
+    securityFooter: t("proSecurePayment"),
+    recommendedBadge: t("proRecommendedBadge"),
+    cancelAnytime: t("proCancelAnytime"),
+    faqTitle: t("proFaqTitle"),
+    faq1Q: t("proFaq1Q"),
+    faq1A: t("proFaq1A"),
+    faq2Q: t("proFaq2Q"),
+    faq2A: t("proFaq2A"),
+    faq3Q: t("proFaq3Q"),
+    faq3A: t("proFaq3A"),
+    checkingTitle: "Checking payment…",
+    checkingDesc:
+      "Confirming your Ask Elon PRO subscription with Stripe. You will enter the app automatically in a moment.",
+    timedOutTitle: "Payment confirmation is taking longer than expected",
+    timedOutDesc:
+      "If your card was charged, tap Check again below. Otherwise you can return to the payment form.",
+    checkAgainBtn: "Check again",
+    backToPlanBtn: "Back to plan",
+    cancelledBanner:
+      "Payment was not completed. Your card was not charged — you can try again below.",
+    retryInitBtn: "Retry loading form",
+  };
+
+  const faqs = [
+    { q: copy.faq1Q, a: copy.faq1A },
+    { q: copy.faq2Q, a: copy.faq2A },
+    { q: copy.faq3Q, a: copy.faq3A },
+  ];
+
+  const features = [
+    t("proFeature1"),
+    t("proFeature2"),
+    t("proFeature3"),
+    t("proFeature4"),
+  ];
 
   const activeError = configError || paymentError || subscriptionError;
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#141B23] text-[#1E293B] dark:text-[#F1F5F9] flex flex-col font-sans selection:bg-[#0F766E] selection:text-white transition-colors duration-200">
-      {/* Minimal Top Bar — identical to AuthPage.tsx + Sign out */}
+      {/* Minimal Top Bar */}
       <header className="w-full border-b border-[#E2E8F0] dark:border-[#2C3847] bg-white/90 dark:bg-[#141B23]/90 backdrop-blur-md">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 shrink-0">
@@ -829,7 +741,7 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
         </div>
       </header>
 
-      {/* Main Content — exact AuthPage.tsx 12-col editorial grid */}
+      {/* Main Content — Desktop Split Layout (12 cols) */}
       <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-12 flex items-center">
         {paymentReturnState === "checking" ? (
           <div className="w-full max-w-md mx-auto rounded-2xl bg-white dark:bg-[#1E2732] border border-[#E2E8F0] dark:border-[#2C3847] p-6 sm:p-8 text-center space-y-5">
@@ -895,74 +807,26 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
           </div>
         ) : (
           <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
-            {/* Left Column: Editorial Brand & Plan Context (mirrors AuthPage.tsx) */}
-            <motion.section
-              initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
-              className="lg:col-span-6 space-y-6 order-2 lg:order-1 lg:pt-4"
-            >
-              <div className="flex items-center gap-4">
-                {!logoLoadFailed ? (
-                  <img
-                    src="/brand/logo-mark.png?v=2"
-                    alt="Ask Elon mascot"
-                    referrerPolicy="no-referrer"
-                    onError={() => setLogoLoadFailed(true)}
-                    className="w-16 h-16 sm:w-20 sm:h-20 object-contain shrink-0 select-none"
-                  />
-                ) : (
-                  <AskElonShieldLogo className="w-14 h-14 shrink-0" />
-                )}
-                <div className="min-w-0">
-                  <p className="text-xs font-medium text-[#64748B] dark:text-[#94A3B8] tracking-wide">
-                    {copy.eyebrow}
-                  </p>
-                  <p className="text-xs font-semibold text-[#0F766E] dark:text-[#2DD4BF] truncate mt-1">
-                    {copy.signedInAs}: {firebaseUser?.email || firebaseUser?.displayName || "Account"}
-                  </p>
-                </div>
-              </div>
-
-              <div className="space-y-3">
-                <h1 className="text-2xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight text-[#0F172A] dark:text-[#F8FAFC] leading-[1.15] text-balance">
-                  {copy.heroTitle}
-                </h1>
-                <p className="text-sm sm:text-base text-[#475569] dark:text-[#94A3B8] leading-relaxed max-w-xl">
-                  {copy.heroSubtitle}
-                </p>
-              </div>
-
-              <div className="pt-2 border-t border-[#E2E8F0] dark:border-[#2C3847] space-y-4">
-                {copy.highlights.map((item) => (
-                  <div key={item.title} className="space-y-0.5">
-                    <h2 className="text-sm font-bold text-[#0F172A] dark:text-[#F1F5F9]">
-                      {item.title}
-                    </h2>
-                    <p className="text-xs sm:text-sm text-[#64748B] dark:text-[#94A3B8] leading-relaxed">
-                      {item.desc}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            </motion.section>
-
-            {/* Right Column: Embedded Stripe Payment Element Card (mirrors AuthPage.tsx card) */}
+            {/* LEFT Column (~7/12 width): Plan & Payment Card */}
             <motion.section
               initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.25, delay: 0.05, ease: [0.16, 1, 0.3, 1] }}
-              className="lg:col-span-6 w-full max-w-md mx-auto lg:ml-auto lg:mr-0 order-1 lg:order-2"
+              className="lg:col-span-7 w-full max-w-md lg:max-w-none mx-auto order-1 lg:order-1"
             >
-              <div className="rounded-2xl bg-white dark:bg-[#1E2732] border border-[#E2E8F0] dark:border-[#2C3847] p-6 sm:p-8 space-y-5">
-                {/* Plan Header & Live Amount */}
-                <div className="space-y-3">
+              <div className="rounded-2xl bg-white dark:bg-[#1E2732] border-2 border-[#0F766E] dark:border-[#2DD4BF] shadow-xl p-6 sm:p-8 space-y-6 relative">
+                <span className="absolute -top-3.5 right-6 px-3 py-1 rounded-full bg-[#0F766E] dark:bg-[#2DD4BF] text-white dark:text-[#141B23] text-xs font-extrabold uppercase tracking-wider shadow-md">
+                  {copy.recommendedBadge}
+                </span>
+
+                {/* Plan Header & Big Price */}
+                <div className="space-y-4">
                   <div className="flex items-start justify-between gap-3">
                     <div>
                       <p className="text-xs font-bold uppercase tracking-wider text-[#0F766E] dark:text-[#2DD4BF]">
                         {copy.planName}
                       </p>
-                      <h2 className="text-xl font-extrabold text-[#0F172A] dark:text-[#F8FAFC] tracking-tight mt-0.5">
+                      <h2 className="text-xl sm:text-2xl font-extrabold text-[#0F172A] dark:text-[#F8FAFC] tracking-tight mt-0.5">
                         {copy.cardTitle}
                       </h2>
                     </div>
@@ -970,10 +834,19 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
                       <p className="text-[11px] font-semibold text-[#64748B] dark:text-[#94A3B8]">
                         {copy.dueTodayLabel}
                       </p>
-                      <p className="text-lg font-extrabold text-[#0F172A] dark:text-[#F8FAFC] tabular-nums">
+                      <p className="text-xl sm:text-2xl font-extrabold text-[#0F172A] dark:text-[#F8FAFC] tabular-nums font-mono">
                         {formattedDueNow}
                       </p>
                     </div>
+                  </div>
+
+                  <div className="flex items-baseline gap-2 pt-1 border-t border-[#E2E8F0] dark:border-[#2C3847]">
+                    <span className="text-3xl sm:text-4xl font-extrabold text-[#0F172A] dark:text-white font-mono">
+                      £9.99
+                    </span>
+                    <span className="text-xs font-semibold text-[#64748B] dark:text-[#94A3B8]">
+                      / month
+                    </span>
                   </div>
 
                   <div className="rounded-xl bg-[#F8FAFC] dark:bg-[#141B23] border border-[#E2E8F0] dark:border-[#2C3847] px-3.5 py-2.5 space-y-1">
@@ -984,6 +857,20 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
                       {copy.launchNote}
                     </p>
                   </div>
+                </div>
+
+                {/* Features list with check icons */}
+                <div className="space-y-2.5 bg-[#F8FAFC] dark:bg-[#141B23] p-4 rounded-xl border border-[#E2E8F0] dark:border-[#2C3847]">
+                  {features.map((feat, idx) => (
+                    <div key={idx} className="flex items-start gap-2.5">
+                      <div className="w-4 h-4 rounded-full bg-[#0F766E]/15 dark:bg-[#2DD4BF]/20 text-[#0F766E] dark:text-[#2DD4BF] flex items-center justify-center shrink-0 mt-0.5">
+                        <Check className="w-3 h-3 stroke-[3]" />
+                      </div>
+                      <span className="text-xs sm:text-sm text-[#1E293B] dark:text-[#F1F5F9] leading-relaxed font-medium">
+                        {feat}
+                      </span>
+                    </div>
+                  ))}
                 </div>
 
                 {/* Cancelled Notice */}
@@ -997,7 +884,7 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
                   </div>
                 )}
 
-                {/* Promo Code Input (standard app text input — never a card field) */}
+                {/* Promo Code Input */}
                 <div className="space-y-1.5">
                   <label
                     htmlFor="promo-code-input"
@@ -1098,7 +985,7 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
                   </div>
                 )}
 
-                {/* Embedded Stripe Payment Element (iframe only — zero custom card inputs) */}
+                {/* Embedded Stripe Payment Element */}
                 <div className="pt-1">
                   {isLoadingStripe || (isLoadingIntent && !clientSecret) ? (
                     <div className="rounded-xl bg-[#F8FAFC] dark:bg-[#141B23] border border-[#E2E8F0] dark:border-[#2C3847] px-4 py-8 flex flex-col items-center justify-center gap-2.5 text-center">
@@ -1132,7 +1019,7 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
                 {/* Required Auto-Renewal Note & English-Only Terms Link */}
                 <div className="space-y-1.5 text-center">
                   <p className="text-xs font-semibold text-[#475569] dark:text-[#CBD5E1]">
-                    {copy.renewalNote}
+                    {copy.renewalNote} ({copy.cancelAnytime}).
                   </p>
                   <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
                     {copy.termsPrefix}
@@ -1161,6 +1048,96 @@ export const SubscriptionGateScreen: React.FC<SubscriptionGateScreenProps> = ({
                     <LogOut className="w-3 h-3" />
                     <span>{copy.signOutBtn}</span>
                   </button>
+                </div>
+              </div>
+            </motion.section>
+
+            {/* RIGHT Column (~5/12 width, sticky top on scroll): Information & FAQ */}
+            <motion.section
+              initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
+              className="lg:col-span-5 lg:sticky lg:top-6 space-y-6 order-2 lg:order-2"
+            >
+              <div className="flex items-center gap-4">
+                {!logoLoadFailed ? (
+                  <img
+                    src="/brand/logo-mark.png?v=2"
+                    alt="Ask Elon mascot"
+                    referrerPolicy="no-referrer"
+                    onError={() => setLogoLoadFailed(true)}
+                    className="w-16 h-16 sm:w-20 sm:h-20 object-contain shrink-0 select-none"
+                  />
+                ) : (
+                  <AskElonShieldLogo className="w-14 h-14 shrink-0" />
+                )}
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-[#64748B] dark:text-[#94A3B8] tracking-wide">
+                    {copy.eyebrow}
+                  </p>
+                  <p className="text-xs font-semibold text-[#0F766E] dark:text-[#2DD4BF] truncate mt-1">
+                    {copy.signedInAs}: {firebaseUser?.email || firebaseUser?.displayName || "Account"}
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#0F172A] dark:text-[#F8FAFC] leading-[1.15]">
+                  {copy.heroTitle}
+                </h1>
+                <p className="text-sm text-[#475569] dark:text-[#94A3B8] leading-relaxed">
+                  {copy.heroSubtitle}
+                </p>
+              </div>
+
+              <div className="pt-2 border-t border-[#E2E8F0] dark:border-[#2C3847] space-y-4">
+                {copy.highlights.map((item) => (
+                  <div key={item.title} className="space-y-0.5">
+                    <h2 className="text-sm font-bold text-[#0F172A] dark:text-[#F1F5F9]">
+                      {item.title}
+                    </h2>
+                    <p className="text-xs sm:text-sm text-[#64748B] dark:text-[#94A3B8] leading-relaxed">
+                      {item.desc}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              {/* Compact FAQ Accordion */}
+              <div className="pt-2 border-t border-[#E2E8F0] dark:border-[#2C3847] space-y-3">
+                <h3 className="text-sm font-bold text-[#0F172A] dark:text-white uppercase tracking-wider flex items-center gap-2">
+                  <HelpCircle className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF]" />
+                  <span>{copy.faqTitle}</span>
+                </h3>
+
+                <div className="space-y-2">
+                  {faqs.map((faq, idx) => {
+                    const isOpen = openFaqIndex === idx;
+                    return (
+                      <div
+                        key={idx}
+                        className="rounded-xl bg-white dark:bg-[#1E2732] border border-[#E2E8F0] dark:border-[#2C3847] overflow-hidden"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setOpenFaqIndex(isOpen ? null : idx)}
+                          className="w-full px-3.5 py-3 text-left flex items-center justify-between gap-2 text-xs font-bold text-[#1E293B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5 transition-colors cursor-pointer"
+                        >
+                          <span>{faq.q}</span>
+                          <ChevronDown
+                            className={`w-4 h-4 text-[#64748B] shrink-0 transition-transform ${
+                              isOpen ? "rotate-180" : ""
+                            }`}
+                          />
+                        </button>
+                        {isOpen && (
+                          <div className="px-3.5 pb-3 text-xs text-[#64748B] dark:text-[#94A3B8] leading-relaxed border-t border-[#E2E8F0] dark:border-[#2C3847] pt-2.5">
+                            {faq.a}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             </motion.section>
